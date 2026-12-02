@@ -2097,7 +2097,7 @@ object TriggerEngine {
 
         var recordedAny = false
         var recordedSkip = false
-        fun recordSkipped(ruleName: String, reason: String) {
+        fun recordSkipped(ruleName: String, reason: String, contentProtected: Boolean = false) {
             if (recordedSkip) return
             recordedSkip = true
             recordedAny = true
@@ -2109,10 +2109,7 @@ object TriggerEngine {
                     summary = reason,
                     generatedJson = "",
                     status = IslandEventStatus.SKIPPED,
-                    details = IslandEventDetails(
-                        sourceType = event.sourceType,
-                        reason = reason
-                    )
+                    details = event.toSkippedIslandLogDetails(reason, contentProtected)
                 )
             )
         }
@@ -2137,7 +2134,7 @@ object TriggerEngine {
             if (matchResult != null) {
                 if (rule.visual.isMediaIsland && matchResult.mediaSessionToken == null) {
                     IslandFileLog.record(context, "rule_missing_media_session", event.sourceType, rule.id)
-                    recordSkipped(rule.name, tr("Нет активной медиасессии"))
+                    recordSkipped(rule.name, tr("Нет активной медиасессии"), rule.visual.hideOnLockscreen)
                     continue
                 }
                 // Если остров убрали свайпом, deleteIntent снимает id из набора —

@@ -1,5 +1,8 @@
 package com.hyperos.islandstudio
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.SystemUpdateAlt
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -141,6 +145,20 @@ internal fun IslandAppSettings() {
             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             SettingsLink("Язык приложения", appLanguage(context).label, Icons.Default.Language) {
                 languageDialog = true
+            }
+            SettingsLink("Обновления через Obtainium", "Добавить HI Studio из GitHub", Icons.Default.SystemUpdateAlt) {
+                val addSource = Uri.Builder().scheme("obtainium").authority("add")
+                    .appendQueryParameter("url", "https://github.com/hottabbe/hi-studio")
+                    .build()
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, addSource))
+                } catch (_: ActivityNotFoundException) {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://obtainium.imranr.dev/")))
+                    } catch (_: ActivityNotFoundException) {
+                        message(tr("Установите Obtainium и повторите попытку"))
+                    }
+                }
             }
             Text("Добавьте значок HI Studio через редактирование Центра управления",
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),

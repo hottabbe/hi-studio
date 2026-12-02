@@ -90,11 +90,25 @@ internal fun TriggerEventContext.toIslandLogDetails(contentProtected: Boolean): 
     )
 }
 
+internal fun TriggerEventContext.toSkippedIslandLogDetails(
+    reason: String,
+    contentProtected: Boolean
+): IslandEventDetails {
+    val showApp = sourceType == TriggerSourceType.NOTIFICATION && !contentProtected
+    return IslandEventDetails(
+        sourceType = sourceType,
+        appName = if (showApp) appName else "",
+        packageName = if (showApp) packageName else "",
+        reason = reason,
+        contentProtected = contentProtected
+    )
+}
+
 internal object IslandLogRuleFactory {
     /** Есть ли в записи безопасные данные для шаблона правила. */
     fun canCreateFromLog(log: IslandEventLog): Boolean {
         val details = log.details
-        return !details.contentProtected &&
+        return log.status != IslandEventStatus.SKIPPED && !details.contentProtected &&
             details.sourceType == TriggerSourceType.NOTIFICATION &&
             details.packageName.isNotBlank()
     }
@@ -322,7 +336,10 @@ private fun IslandLogRow(log: IslandEventLog, onClick: () -> Unit) {
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    Text("${log.timestamp} · ${log.triggerType}",
+                    val app = if (log.details.sourceType == TriggerSourceType.NOTIFICATION) {
+                        log.details.appName.ifBlank { log.details.packageName }
+                    } else ""
+                    Text(listOf(log.timestamp, app, log.triggerType).filter(String::isNotBlank).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -405,7 +422,10 @@ private fun IslandLogDetailsSheet(
             }
 
             when {
-                log.details.contentProtected -> ProtectedDetailsCard()
+                log.details.contentProtected -> {
+                    ProtectedDetailsCard()
+                    if (log.details.reason.isNotBlank()) ReasonCard(log.details.reason)
+                }
                 log.details.hasContent -> LogDetailsCard(log.details)
                 log.details.reason.isNotBlank() -> ReasonCard(log.details.reason)
                 log.summary.isNotBlank() -> ReasonCard(log.summary)

@@ -43,6 +43,23 @@ class IslandLogRedesignTest {
         }
     }
 
+    @Test fun skippedNotificationKeepsAppIdentityWithoutMessageContent() {
+        val details = event.toSkippedIslandLogDetails("No media session", contentProtected = false)
+        assertEquals(
+            IslandEventDetails(TriggerSourceType.NOTIFICATION, "Mail", "example.mail", reason = "No media session"),
+            details
+        )
+        assertNull(IslandLogRuleFactory.fromLog(log(details, IslandEventStatus.SKIPPED)))
+    }
+
+    @Test fun protectedSkipKeepsOnlySourceTypeAndReason() {
+        val details = event.toSkippedIslandLogDetails("No media session", contentProtected = true)
+        assertEquals(
+            IslandEventDetails(TriggerSourceType.NOTIFICATION, reason = "No media session", contentProtected = true),
+            details
+        )
+    }
+
     private fun log(
         details: IslandEventDetails = IslandEventDetails(),
         status: IslandEventStatus = IslandEventStatus.MATCHED
