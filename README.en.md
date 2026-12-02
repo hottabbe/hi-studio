@@ -26,7 +26,7 @@
 </div>
 
 > [!IMPORTANT]
-> The APK requires Android 12+ and notification access. Ordinary notifications do not guarantee island support: SystemUI and the HyperOS plugin decide. Download the APK from **Releases**; it is signed with HI Studio's permanent key and updates previous releases [signed with the same key](#signing-and-updates).
+> The APK requires Android 12+ and notification access. Ordinary notifications do not guarantee island support: SystemUI and the HyperOS plugin decide. Download the APK from **Releases**; new versions install in place.
 
 HI Studio turns notifications and system events into customizable **Hyper Island** cards: verification codes, messages, delivery, charging, Bluetooth, network events, and timers. It works without root, relies on the system island renderer, and does not replace SystemUI.
 
@@ -43,7 +43,7 @@ HI Studio turns notifications and system events into customizable **Hyper Island
 - **Privacy**: `******` masking on the lock screen.
 - **Control Center tile**, event log, and JSON backups.
 - **Russian and English UI**, or follow the system language.
-- **Small APK**: about 1.2 MB instead of the 55 MB debug build.
+- **Small APK**: about 1.2 MB.
 
 </td>
 <td width="50%" valign="top">
@@ -69,17 +69,7 @@ HI Studio turns notifications and system events into customizable **Hyper Island
 
 ## Installation
 
-APKs in GitHub Releases are signed with HI Studio's permanent release key. Installing over a build signed with a different key requires uninstalling the old version first. Export your rules from **System → Export settings** before switching, then import them after installing.
-
-Requirements: **Android 12+ (API 31+)**. Building from source needs **Android SDK Platform 37**, **Build Tools 37.0.0**, and JDK 17+ (JDK 21 is recommended). The Gradle Wrapper is included.
-
-```bash
-./gradlew :app:assembleCompact   # compact APK, signed with HI_STUDIO_KEYSTORE* or the debug key
-./gradlew :app:assembleRelease   # release APK, signed when the key environment is present
-./gradlew :app:lintCompact :app:testDebugUnitTest
-```
-
-The APK is written to `app/build/outputs/apk/compact/` or `app/build/outputs/apk/release/`. See the [guide](docs/HI-STUDIO.en.md#building-signing-and-publishing) for key setup and automated publishing.
+Download the APK from [Releases](https://github.com/hottabbe/hi-studio/releases/latest) and install it. **Android 12+** is required.
 
 ## Compatibility
 
@@ -91,15 +81,6 @@ The APK is written to `app/build/outputs/apk/compact/` or `app/build/outputs/apk
 | Root | Not required or used |
 
 Available island modules depend on the device, region, SystemUI, and `miui.systemui.plugin` version. Check complex modules with **Test**. This is not an official Xiaomi SDK.
-
-## Signing and updates
-
-| Channel | File | Signature |
-|---|---|---|
-| GitHub Releases | `HI-Studio.apk` | HI Studio's permanent release key |
-| Local build | `app-compact.apk` | The same key when `HI_STUDIO_KEYSTORE*` is set; otherwise the debug key |
-
-Every `v*` tag runs [GitHub Actions](.github/workflows/release.yml): it builds `assembleRelease`, verifies the version, runs lint, and publishes the signed APK to Releases. Use `scripts/release-local.sh` for a manual fallback. The private key and passwords never enter the repository; CI receives them from GitHub Secrets.
 
 ## License
 
