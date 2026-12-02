@@ -1,5 +1,32 @@
 package com.hyperos.islandstudio
 
+internal val studioEditorEnglishUi = mapOf(
+    "Вид" to "Appearance",
+    "Триггер" to "Trigger",
+    "Поведение" to "Behavior",
+    "Копия" to "Copy",
+    "Нажмите на слот или перетащите для обмена" to "Tap a slot or drag to swap",
+    "Поменять слоты местами" to "Swap slots",
+    "Подсветка слотов" to "Highlight slots",
+    "Фильтры" to "Filters",
+    "Быстрые фильтры" to "Quick filters",
+    "Канал уведомлений" to "Notification channel",
+    "Только постоянные уведомления" to "Ongoing notifications only",
+    "Без проверки формата" to "No format check",
+    "Совпадения" to "Matches",
+    "Текст для проверки" to "Sample text",
+    "Заказ #849" to "Order #849",
+    "Трек-номер: RR123456789CN" to "Tracking number: RR123456789CN",
+    "Код: 482910" to "Code: 482910",
+    "Сбросить значение" to "Reset value",
+    "сек" to "s",
+    "Приоритет правила" to "Rule priority",
+    "Время показа острова" to "Island display duration",
+    "Основной блок и системная анимация" to "Main block and system animation",
+    "Если в уведомлении нет аватара, используется иконка приложения." to
+        "If the notification has no avatar, the app icon is used."
+)
+
 /** English UI strings. Keys are the Russian source literals used by Compose screens. */
 internal val islandEnglishUi: Map<String, String> = mapOf(
     "\$it сек" to "\$it sec",
@@ -99,6 +126,10 @@ internal val islandEnglishUi: Map<String, String> = mapOf(
     "Для событий с прогрессом используется системная карточка прогресса." to "The system progress card is used for events with progress.",
     "Добавить плитку" to "Add tile",
     "Добавьте плитку HI Studio через редактирование Центра управления" to "Add the HI Studio tile by editing the Control Center",
+    "Добавьте значок HI Studio через редактирование Центра управления" to "Add the HI Studio icon by editing Control Center",
+    "Настройки Xiaomi HyperIsland" to "Xiaomi HyperIsland settings",
+    "Прошивка не предоставляет отдельный экран настроек Xiaomi HyperIsland." to "This firmware does not provide a dedicated Xiaomi HyperIsland settings screen.",
+    "Прошивка не предоставляет экран разрешения Live Updates." to "This firmware does not provide a Live Updates permission screen.",
     "Добавьте текст или данные события" to "Add text or event data",
     "Добро пожаловать в HyperOS" to "Welcome to HyperOS",
     "Доп. текст" to "Additional text",

@@ -86,7 +86,7 @@ class IslandQuickSettingsTile : TileService() {
         val active = IslandPreferences.settings.value.enabled
         qsTile?.apply {
             state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-            subtitle = getString(if (active) R.string.tile_enabled else R.string.tile_disabled)
+            subtitle = null
             updateTile()
         }
     }
@@ -113,6 +113,10 @@ internal object IslandFileLog {
             }.onFailure { android.util.Log.w("IslandFileLog", "Не удалось записать журнал", it) }
         }
     }
+
+    fun hasSavedEvents(context: Context): Boolean = writer.submit<Boolean> {
+        archive(context).length() > 0 || file(context).length() > 0
+    }.get()
 
     fun snapshot(context: Context): ByteArray = writer.submit<ByteArray> {
         listOf(archive(context), file(context)).filter(File::isFile).fold(ByteArray(0)) { bytes, next ->

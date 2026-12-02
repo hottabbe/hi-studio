@@ -41,7 +41,8 @@ internal class LocalizedContext(base: Context) : android.content.ContextWrapper(
 internal object IslandText {
     fun t(text: String, locale: Locale): String {
         if (!locale.language.startsWith("en") || text.isEmpty()) return text
-        return islandEnglishUi[text] ?: text
+        return rulesTabEnglishUi[text] ?: islandEnglishUi[text] ?: islandEnglishTokenUi[text]
+            ?: islandRedesignEnglishUi[text] ?: studioEditorEnglishUi[text] ?: text
     }
 }
 

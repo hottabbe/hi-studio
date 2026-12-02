@@ -1,11 +1,5 @@
 package com.hyperos.islandstudio
 
-import com.hyperos.islandstudio.Text
-
-import android.app.StatusBarManager
-import android.content.ComponentName
-import android.graphics.drawable.Icon
-import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.HorizontalDivider
@@ -38,6 +31,9 @@ import kotlinx.coroutines.withContext
 internal fun IslandAppSettings() {
     val context = LocalContext.current
     val settings by IslandPreferences.settings.collectAsState()
+    val hasSavedEvents by produceState(false, context, settings.fileLogging) {
+        if (!settings.fileLogging) value = withContext(Dispatchers.IO) { IslandFileLog.hasSavedEvents(context) }
+    }
     val scope = rememberCoroutineScope()
     var pendingImport by remember { mutableStateOf<IslandRuleRepository.Backup?>(null) }
     var languageDialog by remember { mutableStateOf(false) }
@@ -53,7 +49,7 @@ internal fun IslandAppSettings() {
                     } }.isSuccess
                 }
                 if (saved) IslandFileLog.record(context, "settings_exported")
-                message(if (saved) "Настройки сохранены" else "Не удалось записать JSON")
+                message(if (saved) tr("Настройки сохранены") else tr("Не удалось записать JSON"))
             }
         }
     }
@@ -66,7 +62,9 @@ internal fun IslandAppSettings() {
                         val buffer = CharArray(4096)
                         while (true) {
                             val count = reader.read(buffer)
-                            if (count < 0) break
+                            if (count < 0) {
+                                break
+                            }
                             require(text.length + count <= 2 * 1024 * 1024)
                             text.append(buffer, 0, count)
                         }
@@ -85,7 +83,7 @@ internal fun IslandAppSettings() {
                     checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(data) }
                 }.isSuccess
             }
-            message(if (saved) "Журнал сохранён" else "Не удалось сохранить журнал")
+            message(if (saved) tr("Журнал сохранён") else tr("Не удалось сохранить журнал"))
         }
     }
 
@@ -112,7 +110,10 @@ internal fun IslandAppSettings() {
         HyperOsDialog(
             onDismissRequest = { pendingImport = null },
             title = { Text("Заменить настройки?") },
-            text = { Text("Текущие настройки и правила будут заменены. Правил в файле: ${backup.rules.size}.") },
+            text = { Text(
+                "${tr("Текущие настройки и правила будут заменены.")} " +
+                    "${tr("Правил в файле")}: ${backup.rules.size}."
+            ) },
             confirmButton = { TextButton(onClick = {
                 IslandRuleRepository.restoreBackup(context, backup)
                 pendingImport = null
@@ -125,30 +126,23 @@ internal fun IslandAppSettings() {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         HyperOsCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 10.dp)) {
-                Text("Настройки приложения", style = MaterialTheme.typography.titleMedium)
-                Text(if (settings.enabled) "HI Studio включён" else "HI Studio выключен",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Настройки приложения", style = MaterialTheme.typography.titleMedium)
+                        Text(if (settings.enabled) "HI Studio включён" else "HI Studio выключен",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    HyperOsSwitch(settings.enabled, {
+                        IslandPreferences.change(context, settings.copy(enabled = it))
+                    }, Modifier.semantics { contentDescription = "Включить HI Studio" })
+                }
             }
             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             SettingsLink("Язык приложения", appLanguage(context).label, Icons.Default.Language) {
                 languageDialog = true
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                SettingsLink("Добавить плитку", "Включение и выключение в Центре управления", Icons.Default.GridView) {
-                    runCatching {
-                        context.getSystemService(StatusBarManager::class.java).requestAddTileService(
-                            ComponentName(context, IslandQuickSettingsTile::class.java), context.getString(R.string.app_name),
-                            Icon.createWithResource(context, R.drawable.ic_island_notification),
-                            context.mainExecutor
-                        ) { result ->
-                            if (result != StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED &&
-                                result != StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) {
-                                message(tr("Плитку можно добавить через редактирование Центра управления"))
-                            }
-                        }
-                    }.onFailure { message(tr("Откройте редактирование плиток в Центре управления")) }
-                }
-            } else Text("Добавьте плитку HI Studio через редактирование Центра управления",
+            Text("Добавьте значок HI Studio через редактирование Центра управления",
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.bodySmall)
 
@@ -156,15 +150,22 @@ internal fun IslandAppSettings() {
             Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Вести логи", style = MaterialTheme.typography.titleSmall)
-                    Text("Записывать события в файл без текста уведомлений и кодов.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        if (settings.fileLogging) "События без текста уведомлений и кодов"
+                        else "Файловый журнал выключен",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-                HyperOsSwitch(settings.fileLogging, { IslandPreferences.change(context, settings.copy(fileLogging = it)) },
-                    Modifier.semantics { contentDescription = "Вести логи" })
+                HyperOsSwitch(settings.fileLogging, {
+                    IslandPreferences.change(context, settings.copy(fileLogging = it))
+                }, Modifier.semantics { contentDescription = "Вести логи" })
             }
-            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-            SettingsLink("Сохранить журнал", "Выгрузить события в файл", Icons.Default.Download) {
-                exportLog.launch("hyperisland-events.jsonl")
+            if (settings.fileLogging || hasSavedEvents) {
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                SettingsLink("Сохранить журнал", "Выгрузить события в файл", Icons.Default.Download) {
+                    exportLog.launch("hyperisland-events.jsonl")
+                }
             }
         }
         HyperOsCard(Modifier.fillMaxWidth()) {

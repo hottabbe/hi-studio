@@ -4,7 +4,6 @@ import com.hyperos.islandstudio.Text
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -20,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -33,11 +33,11 @@ private val hyperOsLight = lightColorScheme(
     primaryContainer = Color(0xFFE7F1FF), onPrimaryContainer = Color(0xFF004DAD),
     secondaryContainer = Color(0xFFE7F1FF), onSecondaryContainer = Color(0xFF104B8E),
     tertiaryContainer = Color(0xFFE9F4ED), onTertiaryContainer = Color(0xFF215934),
-    background = Color(0xFFF3F3F3), onBackground = Color(0xFF171717),
+    background = Color(0xFFF5F5F7), onBackground = Color(0xFF171717),
     surface = Color.White, onSurface = Color(0xFF171717),
-    surfaceVariant = Color(0xFFF3F3F3), onSurfaceVariant = Color(0xFF626262),
-    surfaceContainerLow = Color.White, surfaceContainer = Color.White,
-    surfaceContainerHigh = Color(0xFFF0F0F0), surfaceContainerHighest = Color(0xFFE8E8E8),
+    surfaceVariant = Color(0xFFEFEFF4), onSurfaceVariant = Color(0xFF62626D),
+    surfaceContainerLow = Color.White, surfaceContainer = Color(0xFFF6F6FA),
+    surfaceContainerHigh = Color(0xFFEFEFF4), surfaceContainerHighest = Color(0xFFE4E4ED),
     outline = Color(0xFF777777), outlineVariant = Color(0xFFE5E5E5),
     error = Color(0xFFBB242B)
 )
@@ -47,17 +47,17 @@ private val hyperOsDark = darkColorScheme(
     primaryContainer = Color(0xFF19345A), onPrimaryContainer = Color(0xFFB7D3FF),
     secondaryContainer = Color(0xFF19345A), onSecondaryContainer = Color(0xFFB7D3FF),
     tertiaryContainer = Color(0xFF1B3626), onTertiaryContainer = Color(0xFFB1DFBF),
-    background = Color.Black, onBackground = Color(0xFFF2F2F2),
-    surface = Color(0xFF242424), onSurface = Color(0xFFF2F2F2),
-    surfaceVariant = Color(0xFF303030), onSurfaceVariant = Color(0xFFB1B1B1),
-    surfaceContainerLow = Color(0xFF242424), surfaceContainer = Color(0xFF242424),
-    surfaceContainerHigh = Color(0xFF303030), surfaceContainerHighest = Color(0xFF383838),
+    background = Color(0xFF0E0E10), onBackground = Color(0xFFF4F4F6),
+    surface = Color(0xFF1A1A1E), onSurface = Color(0xFFF4F4F6),
+    surfaceVariant = Color(0xFF26262C), onSurfaceVariant = Color(0xFFB7B7C2),
+    surfaceContainerLow = Color(0xFF1A1A1E), surfaceContainer = Color(0xFF212126),
+    surfaceContainerHigh = Color(0xFF26262C), surfaceContainerHighest = Color(0xFF32323A),
     outline = Color(0xFF919191), outlineVariant = Color(0xFF383838),
     error = Color(0xFFFF9A9F)
 )
 
 private val hyperOsTypography = Typography(
-    headlineSmall = TextStyle(fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Medium),
+    headlineSmall = TextStyle(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold),
     titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
     titleMedium = TextStyle(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium),
     titleSmall = TextStyle(fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.Medium),
@@ -69,13 +69,21 @@ private val hyperOsTypography = Typography(
 
 @Composable
 internal fun HyperOsTheme(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val dark = isSystemInDarkTheme()
+    val surfaces = if (dark) hyperOsDark else hyperOsLight
+    val dynamic = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) hyperOsDark else hyperOsLight,
+        colorScheme = surfaces.copy(
+            primary = dynamic.primary, onPrimary = dynamic.onPrimary,
+            primaryContainer = dynamic.primaryContainer, onPrimaryContainer = dynamic.onPrimaryContainer,
+            secondaryContainer = dynamic.secondaryContainer, onSecondaryContainer = dynamic.onSecondaryContainer,
+        ),
         typography = hyperOsTypography,
         shapes = Shapes(
             extraSmall = RoundedCornerShape(8.dp),
-            small = RoundedCornerShape(12.dp),
-            medium = RoundedCornerShape(16.dp),
+            small = RoundedCornerShape(14.dp),
+            medium = RoundedCornerShape(14.dp),
             large = RoundedCornerShape(20.dp),
             extraLarge = RoundedCornerShape(24.dp)
         ),
@@ -86,7 +94,7 @@ internal fun HyperOsTheme(content: @Composable () -> Unit) {
 @Composable
 internal fun HyperOsCard(
     modifier: Modifier = Modifier,
-    colors: CardColors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    colors: CardColors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     content: @Composable ColumnScope.() -> Unit
 ) {
     Card(modifier = modifier, shape = MaterialTheme.shapes.large, colors = colors, content = content)
@@ -99,14 +107,8 @@ internal fun HyperOsSwitch(
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
-    val dark = isSystemInDarkTheme()
     val offset by animateDpAsState(if (checked) 25.dp else 4.dp, label = "Switch thumb")
-    val trackColor = when {
-        checked && dark -> Color(0xFF277AF7)
-        checked -> Color(0xFF3482FF)
-        dark -> Color(0xFF626262)
-        else -> Color(0xFF929292)
-    }
+    val trackColor = if (checked) colors.primary else colors.outline
     Box(
         modifier.clip(CircleShape)
             .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange)
@@ -116,8 +118,7 @@ internal fun HyperOsSwitch(
         Box(Modifier.size(49.dp, 28.dp).background(trackColor, CircleShape)) {
             Box(
                 Modifier.align(Alignment.CenterStart).offset(x = offset).size(20.dp)
-                    .background(Color.White, CircleShape)
-                    .border(1.dp, colors.onSurface.copy(alpha = 0.06f), CircleShape)
+                    .background(if (checked) colors.onPrimary else colors.surface, CircleShape)
             )
         }
     }
@@ -126,10 +127,10 @@ internal fun HyperOsSwitch(
 @Composable
 internal fun HyperOsSettingsIcon(icon: ImageVector, modifier: Modifier = Modifier) {
     Box(
-        modifier.size(34.dp).background(Color(0xFF2878DE), MaterialTheme.shapes.extraSmall),
+        modifier.size(38.dp).background(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.shapes.small),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, null, Modifier.size(19.dp), tint = Color.White)
+        Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
     }
 }
 
@@ -198,7 +199,8 @@ internal fun HyperOsTextField(
             focusedContainerColor = colors.surfaceVariant,
             unfocusedContainerColor = colors.surfaceVariant,
             errorContainerColor = colors.surfaceVariant,
-            unfocusedIndicatorColor = Color.Transparent
+            unfocusedIndicatorColor = Color.Transparent,
+            focusedIndicatorColor = Color.Transparent
         )
     )
 }
@@ -216,7 +218,7 @@ internal fun HyperOsChoice(
         onClick = onClick,
         label = label,
         modifier = modifier,
-        shape = MaterialTheme.shapes.small,
+        shape = RoundedCornerShape(10.dp),
         border = null,
         colors = FilterChipDefaults.filterChipColors(
             containerColor = colors.surfaceVariant,
@@ -230,7 +232,6 @@ internal fun HyperOsChoice(
 internal fun HyperOsBottomBar(content: @Composable RowScope.() -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface) {
         Column {
-            HorizontalDivider()
             Row(
                 Modifier.fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout)
@@ -258,7 +259,12 @@ internal fun RowScope.HyperOsDestination(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(icon, null, Modifier.size(22.dp), tint = color)
+        Box(Modifier.size(56.dp, 29.dp)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, CircleShape),
+            contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(21.dp),
+                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else color)
+        }
         Spacer(Modifier.height(2.dp))
         Text(label, color = color, style = MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)

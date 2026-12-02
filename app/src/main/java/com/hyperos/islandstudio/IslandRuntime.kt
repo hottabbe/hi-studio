@@ -79,7 +79,14 @@ internal fun postIslandSafely(
             else error.message ?: error.javaClass.simpleName
         IslandRuleRepository.appendLog(IslandEventLog(
             SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date()),
-            rule.name, ctx.sourceType.title, "Ошибка отправки: $message", ""
+            rule.name, ctx.sourceType.title, "${tr("Ошибка отправки")}: $message", "",
+            status = IslandEventStatus.FAILED,
+            details = IslandEventDetails(
+                sourceType = ctx.sourceType,
+                // Для защищённого правила message — только имя класса исключения,
+                // поэтому причина безопасна, а содержимое уведомления не пишется.
+                reason = "${tr("Ошибка отправки")}: $message"
+            )
         ))
         null
     }

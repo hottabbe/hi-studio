@@ -37,11 +37,11 @@ internal object LiveUpdates {
     @Volatile private var promotionCheckedAt = 0L
     @Volatile private var promotionAvailable = false
 
-    fun isPromotionAvailable(context: Context): Boolean {
+    fun isPromotionAvailable(context: Context, force: Boolean = false): Boolean {
         if (Build.VERSION.SDK_INT < 36 || !isSupported(context)) return false
         val now = android.os.SystemClock.elapsedRealtime()
         val maxAge = if (promotionAvailable) 60_000L else 5_000L
-        if (promotionCheckedAt != 0L && now - promotionCheckedAt < maxAge) return promotionAvailable
+        if (!force && promotionCheckedAt != 0L && now - promotionCheckedAt < maxAge) return promotionAvailable
         return try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
             val available = nm.canPostPromotedNotifications()

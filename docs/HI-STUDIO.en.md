@@ -10,7 +10,7 @@ In the **System** tab, check that HI Studio has notification access and permissi
 
 Choose Russian, English, or the system language in **System → App language**. The choice applies to the whole interface immediately and survives a restart. Rule names, templates, and filters stay exactly as you entered them: they are user data, not interface labels. After changing the language, recheck any preset wording you rely on.
 
-If notifications are delayed, check HyperOS background restrictions and the notification listener status in the **System** tab. Turning HI Studio off with its Control Center tile stops event processing and dismisses any islands it posted. On Android 13 and later you can add the tile from the app; you can also add it manually by editing Control Center.
+If notifications are delayed, check HyperOS background restrictions and the notification listener status in the **System** tab. Turning HI Studio off with its Control Center tile stops event processing and dismisses any islands it posted. To add the tile, edit Control Center and choose the HI Studio icon.
 
 ## Rules
 
@@ -38,9 +38,15 @@ Rules with higher priority are evaluated first. **Stop running other rules** sto
 | **Live Updates** | A system chip and card when notification promotion is allowed. Falls back to Focus if unsupported |
 | **Custom JSON** | A manually written Focus template for experimenting with the format in the [API reference](HYPER-ISLAND-API.en.md) |
 
-Select **Configure** to open the editor. The **Large**, **Small**, and **Card** preview tabs also filter the appearance settings: island tabs show layout and icon settings, while the card tab shows its text, colors, and buttons. The pinned preview shows the large and small islands and the card with sample data. Tapping an editable element expands and focuses its setting. Adding or removing blocks changes the template string that the app also uses to post notifications. **Test** posts a real sample notification; the media mode requires a running player. Use **Test** to check how complex system modules render, since the firmware decides their appearance.
+Tap a rule to open its editor. The **⋮** menu lets you test, duplicate, or delete the rule; timer rules also have a separate countdown action. You can create a rule from a built-in template or start from scratch.
 
-Select **Start** to start the timer. A test run uses its own ID and does not reset an active countdown. The timer runs in the app process and is not restored after the process is stopped or the device restarts.
+- **Appearance** — display mode and styling. Switch between **Small**, **Large**, and **Card** in the pinned preview. Tap an element or a row below the preview to open its settings. In the **Value and label** layout, use the swap button or long-press and drag one side to the other.
+- **Trigger** — rule name, event source, and conditions. Notifications support app selection, quick filters, and a regular-expression tester with editable sample text.
+- **Behavior** — rule order and repeats, privacy, and island and card behavior. Swipe the scales to adjust values and double-tap to reset them.
+
+The template editor lets you add, replace, and reorder text and variable blocks. The add panel opens the searchable variable catalog and reference. **Test** posts a real sample notification; media mode requires a running player. Use **Test** to check how complex system modules render, since the firmware decides their appearance.
+
+Select **Start timer** from the rule menu. A test run uses its own ID and does not reset an active countdown. The timer runs in the app process and is not restored after the process is stopped or the device restarts.
 
 Use **HyperOS card** to configure the main block, badge, background, and additional modules. Use **Card buttons** to configure the action and available button parameters. The card accent can be set independently from the island accent: a blank value follows the island, while an explicit card color never changes the capsule. The image and avatar depend on the data supplied by the source. Live Updates has separate settings for the chip and text.
 
@@ -59,7 +65,7 @@ Example: use the expression `(?:код|code)\D{0,30}(\d{4,8})` and the template 
 ## Privacy, logs, and backups
 
 - **Hide notification on the lock screen** is a per-rule setting. A protected island replaces a code or other value with `******` and omits actions and sensitive visual elements from the masked card. This protects the notification HI Studio posts; the source notification has separate visibility settings.
-- **Logs** shows the current notification inspector. Review diagnostic exports before sharing them. The inspector hides detailed content and JSON for protected rules.
+- **Logs** shows recent events and lets you filter by outcome. Tap an entry to see details and its JSON. You can create a rule from an eligible notification, with the source app and channel already filled in. Protected rules hide content and JSON. Clearing the history does not delete the log file.
 - **Keep logs** is a separate switch in the **System** tab. The JSONL log file contains the time, event type, and, where applicable, the source and rule ID. It does not record notification bodies or codes. The file rotates at about 2 MiB and retains one previous segment. Export saves both segments if present.
 - **Export / Import settings** uses a single JSON file with the rule array and global switches. Import requires confirmation and replaces the rule set. Keep backups private: templates and filters may contain data you entered manually. The `HyperIslandStudio` format marker and schema version `1` are retained so older backups can still be read.
 

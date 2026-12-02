@@ -34,6 +34,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
+import android.os.PowerManager
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -45,21 +46,27 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -74,18 +81,25 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -94,10 +108,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -404,14 +423,43 @@ internal val TriggerEventContext.quietIslandUpdate: Boolean
     get() = isChargingUpdate || suppressIslandAlert
 
 /**
- * Запись лога для вкладки Live-инспектора.
+ * Результат обработки события. MATCHED — остров показан, SKIPPED — событие
+ * отфильтровано или уступило приоритету, FAILED — публикация не удалась.
+ */
+enum class IslandEventStatus { MATCHED, SKIPPED, FAILED }
+
+/**
+ * Безопасные детали события для карточки в истории. Для защищённых правил
+ * содержимое уведомления не попадает даже в память: остаётся только флаг.
+ */
+data class IslandEventDetails(
+    val sourceType: TriggerSourceType? = null,
+    val appName: String = "",
+    val packageName: String = "",
+    val channelId: String = "",
+    val title: String = "",
+    val text: String = "",
+    val reason: String = "",
+    val contentProtected: Boolean = false
+) {
+    val hasContent: Boolean
+        get() = !contentProtected && (title.isNotBlank() || text.isNotBlank() ||
+            appName.isNotBlank() || packageName.isNotBlank() || channelId.isNotBlank())
+}
+
+/**
+ * Запись лога для экрана истории событий. Поля status и details добавлены с
+ * безопасными значениями по умолчанию: старые вызовы и тестовый обработчик
+ * продолжают создавать успешные записи.
  */
 data class IslandEventLog(
     val timestamp: String,
     val ruleName: String,
     val triggerType: String,
     val summary: String,
-    val generatedJson: String
+    val generatedJson: String,
+    val status: IslandEventStatus = IslandEventStatus.MATCHED,
+    val details: IslandEventDetails = IslandEventDetails()
 )
 
 // ============================================================================
@@ -429,7 +477,9 @@ data class HyperOsDiagnosticReport(
     val osVersionName: String = "",
     val isHyperOs4: Boolean = false,
     val canPostPromotedNotifications: Boolean = false,
-    val liveUpdatesSupported: Boolean = false
+    val liveUpdatesSupported: Boolean = false,
+    val bluetoothGranted: Boolean = false,
+    val batteryUnrestricted: Boolean = false
 ) {
     val protocolLabel: String
         get() = when {
@@ -540,21 +590,16 @@ object HyperOsDiagnostics {
 
     /** Live Updates разрешены пользователем и поддерживаются системой. */
     fun canPostPromotedNotifications(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < 36 || !LiveUpdates.isSupported(context)) return false
-        return try {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.canPostPromotedNotifications()
-        } catch (_: Exception) {
-            false
-        }
+        return LiveUpdates.isPromotionAvailable(context, force = true)
     }
 
     /**
      * Проверяет, выдан ли доступ к чтению уведомлений (NotificationListenerService).
      */
     fun isNotificationListenerGranted(context: Context): Boolean {
-        val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: return false
-        return flat.contains(context.packageName)
+        val listener = ComponentName(context, HyperIslandNotificationService::class.java)
+        return context.getSystemService(NotificationManager::class.java)
+            .isNotificationListenerAccessGranted(listener)
     }
 
     /**
@@ -576,31 +621,28 @@ object HyperOsDiagnostics {
             osVersionName = osVersionName(),
             isHyperOs4 = hyperOs4,
             canPostPromotedNotifications = canPostPromotedNotifications(context),
-            liveUpdatesSupported = LiveUpdates.isSupported(context)
+            liveUpdatesSupported = LiveUpdates.isSupported(context),
+            bluetoothGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED,
+            batteryUnrestricted = context.getSystemService(PowerManager::class.java)
+                .isIgnoringBatteryOptimizations(context.packageName)
         )
     }
 
-    /**
-     * Открывает системный экран разрешения Live Updates (Android 17).
-     * На HyperOS 4 старый переключатель «Уведомления в фокусе» может отсутствовать.
-     */
+    fun openFocusNotificationSettings(context: Context) {
+        openIslandPermissionSettings(context, Intent("miui.settings.FOCUS_NOTIFICATION_SETTINGS"),
+            "Прошивка не предоставляет отдельный экран настроек Xiaomi HyperIsland.")
+    }
+
     fun openPromotedNotificationSettings(context: Context) {
-        val action = "android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS"
-        try {
-            context.startActivity(Intent(action).apply {
-                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
-        } catch (_: Exception) {
-            try {
-                context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                })
-            } catch (_: Exception) {
-                // Ничего не остаётся, кроме ручного перехода в настройки приложения.
-            }
-        }
+        openIslandPermissionSettings(context, Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+            "Прошивка не предоставляет экран разрешения Live Updates.")
+    }
+
+    private fun openIslandPermissionSettings(context: Context, intent: Intent, unavailable: String) {
+        runCatching { context.startActivity(intent) }
+            .onFailure { Toast.makeText(context, tr(unavailable), Toast.LENGTH_LONG).show() }
     }
 
     /**
@@ -1590,8 +1632,19 @@ object IslandRuleRepository {
     }
 
     fun appendLog(log: IslandEventLog) {
-        val updated = (listOf(log) + _logs.value).take(50)
-        _logs.value = updated
+        // A burst of unmatched notifications must not evict the previous history.
+        _logs.update { history ->
+            var skipped = 0
+            var reports = 0
+            (listOf(log) + history).filter {
+                if (it.status == IslandEventStatus.SKIPPED) skipped++ < 50 else reports++ < 50
+            }
+        }
+    }
+
+    /** Очищает только историю в памяти. Файловый журнал остаётся отдельным. */
+    fun clearLogs() {
+        _logs.value = emptyList()
     }
 
     /**
@@ -2042,6 +2095,28 @@ object TriggerEngine {
         val chargingEvent = event.sourceType == TriggerSourceType.BATTERY_CHARGING
         if (chargingEvent && !event.isChargingUpdate) publishedChargingIds.clear()
 
+        var recordedAny = false
+        var recordedSkip = false
+        fun recordSkipped(ruleName: String, reason: String) {
+            if (recordedSkip) return
+            recordedSkip = true
+            recordedAny = true
+            IslandRuleRepository.appendLog(
+                IslandEventLog(
+                    timestamp = islandLogTimestamp(),
+                    ruleName = ruleName,
+                    triggerType = event.sourceType.title,
+                    summary = reason,
+                    generatedJson = "",
+                    status = IslandEventStatus.SKIPPED,
+                    details = IslandEventDetails(
+                        sourceType = event.sourceType,
+                        reason = reason
+                    )
+                )
+            )
+        }
+
         var stop = false
         for (rule in activeRules) {
             val notifId = ruleNotificationId(rule.id)
@@ -2049,16 +2124,20 @@ object TriggerEngine {
                 (IslandLifecycle.endedByUpdate(notifId, event) ||
                     (event.sourceType == TriggerSourceType.BATTERY_CHARGING && event.isCompletedAction()))) {
                 IslandLifecycle.dismiss(context, notifId)
+                recordedAny = true
                 continue
             }
             if (stop) {
                 IslandFileLog.record(context, "rule_skipped_by_priority", event.sourceType, rule.id)
+                // Событие уже показано правилом выше: не засоряем историю
+                // отдельной записью «пропущено» для каждого оставшегося правила.
                 continue
             }
             val matchResult = evaluateRule(rule.trigger, event)
             if (matchResult != null) {
                 if (rule.visual.isMediaIsland && matchResult.mediaSessionToken == null) {
                     IslandFileLog.record(context, "rule_missing_media_session", event.sourceType, rule.id)
+                    recordSkipped(rule.name, tr("Нет активной медиасессии"))
                     continue
                 }
                 // Если остров убрали свайпом, deleteIntent снимает id из набора —
@@ -2066,6 +2145,7 @@ object TriggerEngine {
                 val chargingUpdate = event.isChargingUpdate && notifId in publishedChargingIds
                 if (rule.visual.dismissOnCompletion && matchResult.isCompletedAction()) {
                     IslandLifecycle.dismiss(context, notifId)
+                    recordedAny = true
                     continue
                 }
                 val now = android.os.SystemClock.elapsedRealtime()
@@ -2075,22 +2155,29 @@ object TriggerEngine {
                     notificationId = notifId,
                     rule = rule,
                     ctx = matchResult.copy(isChargingUpdate = chargingUpdate, suppressIslandAlert = quiet)
-                ) ?: continue
+                )
+                if (jsonPayload == null) {
+                    // postIslandSafely уже добавил запись об ошибке.
+                    recordedAny = true
+                    continue
+                }
                 if (rule.quietIntervalSeconds > 0) lastPublication[notifId] = now
                 if (quiet) IslandFileLog.record(context, "island_updated_quietly", event.sourceType, rule.id)
                 if (chargingEvent && event.isCharging) publishedChargingIds.add(notifId)
                 IslandLifecycle.remember(notifId, matchResult)
                 stop = rule.stopAfterMatch
 
-                val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                recordedAny = true
                 IslandRuleRepository.appendLog(
                     IslandEventLog(
-                        timestamp = timeStr,
+                        timestamp = islandLogTimestamp(),
                         ruleName = rule.name,
                         triggerType = event.sourceType.title,
-                        summary = if (rule.visual.hideOnLockscreen) "Защищённое уведомление" else
+                        summary = if (rule.visual.hideOnLockscreen) tr("Защищённое уведомление") else
                             "${matchResult.title} | ${matchResult.text}".trim(),
-                        generatedJson = if (rule.visual.hideOnLockscreen) "" else jsonPayload
+                        generatedJson = if (rule.visual.hideOnLockscreen) "" else jsonPayload,
+                        status = IslandEventStatus.MATCHED,
+                        details = matchResult.toIslandLogDetails(rule.visual.hideOnLockscreen)
                     )
                 )
 
@@ -2099,6 +2186,13 @@ object TriggerEngine {
                     onCancelOriginal?.invoke(event.notificationKey)
                 }
             } else IslandFileLog.record(context, "rule_not_matched", event.sourceType, rule.id)
+        }
+        if (!recordedAny) {
+            recordSkipped(
+                tr("Без правила"),
+                if (activeRules.isEmpty()) tr("Для этого события нет активных правил")
+                else tr("Ни одно правило не совпало")
+            )
         }
     }
 
@@ -2678,10 +2772,26 @@ fun HyperIslandStudioScreen() {
     var editingRuleId by rememberSaveable { mutableStateOf<String?>(null) }
     val editingRule = rules.firstOrNull { it.id == editingRuleId }
     val currentTab = if (selectedTab == 1 && editingRule == null) 0 else selectedTab
+    fun openRule(rule: IslandAutomationRule) {
+        editingRuleId = rule.id
+        selectedTab = 1
+    }
+    fun saveAndOpen(rule: IslandAutomationRule) {
+        IslandRuleRepository.addOrUpdateRule(context, rule)
+        openRule(rule)
+    }
     var diagReport by remember { mutableStateOf<HyperOsDiagnosticReport?>(null) }
     var diagnosticRefresh by remember { mutableIntStateOf(0) }
-    LaunchedEffect(selectedTab, diagnosticRefresh) {
-        if (selectedTab == 3) diagReport = withContext(Dispatchers.IO) { HyperOsDiagnostics.runDiagnostics(context) }
+    val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
+    LaunchedEffect(currentTab, lifecycle, diagnosticRefresh) {
+        if (currentTab != 3 || lifecycle == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            // Some HyperOS switches commit after Settings hands focus back to the app.
+            while (true) {
+                diagReport = withContext(Dispatchers.IO) { HyperOsDiagnostics.runDiagnostics(context) }
+                delay(1_500)
+            }
+        }
     }
     BackHandler(currentTab == 1) {
         selectedTab = 0
@@ -2700,54 +2810,22 @@ fun HyperIslandStudioScreen() {
                     }
                 },
                 title = {
-                    Text(if (currentTab == 1) "Настройка правила" else context.getString(R.string.app_name),
+                    Text(when (currentTab) {
+                        1 -> editingRule?.name?.ifBlank { "Настройка правила" } ?: "Настройка правила"
+                        2 -> "Логи"
+                        3 -> "Система"
+                        else -> "Правила"
+                    },
                         style = MaterialTheme.typography.titleLarge,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 actions = {
                     IconButton(
                         enabled = settings.enabled,
-                        onClick = {
-                            // Отправка тестового острова с текущим первым правилом
-                            val sampleRule = editingRule ?: rules.firstOrNull() ?: IslandAutomationRule()
-                            if (sampleRule.visual.isMediaIsland) {
-                                Toast.makeText(context, tr("Для проверки запустите плеер, выбранный в правиле"), Toast.LENGTH_LONG).show()
-                                return@IconButton
-                            }
-                            if (sampleRule.trigger.sourceType == TriggerSourceType.CUSTOM_TIMER) {
-                                IslandCountdownTimers.start(context, sampleRule.trigger.timerDurationSeconds,
-                                    sampleRule, TEST_TIMER_NOTIFICATION_ID)
-                                minimizeForIslandTest(context)
-                                return@IconButton
-                            }
-                            val sampleCtx = sampleEventContext(sampleRule.trigger,
-                                 sampleRule.visual.defaultProgressValue.coerceIn(0, 100))
-                             val json = postIslandSafely(
-                                context = context,
-                                notificationId = TEST_ISLAND_NOTIFICATION_ID,
-                                rule = sampleRule,
-                                ctx = sampleCtx
-                             )
-                             if (json == null) {
-                                 Toast.makeText(context, tr("Не удалось отправить: подробности во вкладке логов"), Toast.LENGTH_LONG).show()
-                                 return@IconButton
-                             }
-                            val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-                            IslandRuleRepository.appendLog(
-                                IslandEventLog(
-                                    timestamp = timeStr,
-                                    ruleName = "[ТЕСТ] ${sampleRule.name}",
-                                    triggerType = sampleRule.trigger.sourceType.title,
-                                    summary = if (sampleRule.visual.hideOnLockscreen) "Защищённое уведомление" else
-                                        "${sampleCtx.title} | ${sampleCtx.text}",
-                                    generatedJson = if (sampleRule.visual.hideOnLockscreen) "" else json
-                                )
-                            )
-                            minimizeForIslandTest(context)
-                        },
+                        onClick = { testIsland(context, editingRule ?: rules.firstOrNull() ?: IslandAutomationRule()) },
                         modifier = Modifier.padding(end = 8.dp)
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = "Тест острова")
+                        Icon(Icons.Default.PlayArrow, contentDescription = tr("Тест острова"))
                     }
                 }
             )
@@ -2764,16 +2842,15 @@ fun HyperIslandStudioScreen() {
             when (currentTab) {
                 0 -> RulesAndTriggersTab(
                     rules = rules,
-                    onSelectForEdit = { rule ->
-                        editingRuleId = rule.id
-                        selectedTab = 1
+                    onSelectForEdit = ::openRule,
+                    onCreateNew = { template ->
+                        saveAndOpen(template ?: IslandAutomationRule(name = "Правило #${rules.size + 1}"))
                     },
-                    onCreateNew = {
-                        val newRule = IslandAutomationRule(name = "Правило #${rules.size + 1}")
-                        IslandRuleRepository.addOrUpdateRule(context, newRule)
-                        editingRuleId = newRule.id
-                        selectedTab = 1
+                    onDuplicate = { rule ->
+                        saveAndOpen(rule.copy(id = UUID.randomUUID().toString(), name = "${rule.name} (${tr("Копия")})"))
                     },
+                    onTest = { testIsland(context, it) },
+                    testEnabled = settings.enabled,
                     onToggle = { id, enabled -> IslandRuleRepository.toggleRule(context, id, enabled) },
                     onDelete = { id -> IslandRuleRepository.deleteRule(context, id) },
                     onStartCustomTimer = { seconds, rule ->
@@ -2791,7 +2868,7 @@ fun HyperIslandStudioScreen() {
                     )
                 }
 
-                2 -> VariablesAndLogsTab(logs = logs)
+                2 -> IslandLogsScreen(logs, ::openRule)
 
                 3 -> {
                     val report = diagReport
@@ -2800,6 +2877,52 @@ fun HyperIslandStudioScreen() {
                     } else SystemDiagnosticsTab(report = report, onRefresh = { diagnosticRefresh++ })
                 }
             }
+        }
+    }
+}
+
+private fun testIsland(context: Context, rule: IslandAutomationRule) {
+    if (rule.visual.isMediaIsland) {
+        Toast.makeText(context, tr("Для проверки запустите плеер, выбранный в правиле"), Toast.LENGTH_LONG).show()
+        return
+    }
+    if (rule.trigger.sourceType == TriggerSourceType.CUSTOM_TIMER) {
+        IslandCountdownTimers.start(context, rule.trigger.timerDurationSeconds, rule, TEST_TIMER_NOTIFICATION_ID)
+        minimizeForIslandTest(context)
+        return
+    }
+    val event = sampleEventContext(rule.trigger, rule.visual.defaultProgressValue.coerceIn(0, 100))
+    val json = postIslandSafely(context, TEST_ISLAND_NOTIFICATION_ID, rule, event)
+    if (json == null) {
+        Toast.makeText(context, tr("Не удалось отправить: подробности во вкладке логов"), Toast.LENGTH_LONG).show()
+        return
+    }
+    IslandRuleRepository.appendLog(IslandEventLog(
+        timestamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date()),
+        ruleName = "[ТЕСТ] ${rule.name}",
+        triggerType = rule.trigger.sourceType.title,
+        summary = if (rule.visual.hideOnLockscreen) "Защищённое уведомление" else "${event.title} | ${event.text}",
+        generatedJson = if (rule.visual.hideOnLockscreen) "" else json
+    ))
+    minimizeForIslandTest(context)
+}
+
+private val LocalStageSlots = compositionLocalOf { Pair(false, null as IslandEditorField?) }
+
+@Composable
+private fun Modifier.stageSlot(field: IslandEditorField, onEdit: (IslandEditorField) -> Unit): Modifier {
+    val (showSlots, active) = LocalStageSlots.current
+    val accent = MaterialTheme.colorScheme.primary
+    return clickable(onClickLabel = tr(field.label)) { onEdit(field) }.drawWithContent {
+        drawContent()
+        if (showSlots || active == field) {
+            val selected = active == field
+            drawRoundRect(
+                color = accent.copy(alpha = if (selected) 1f else .65f),
+                cornerRadius = CornerRadius(5.dp.toPx()),
+                style = Stroke(if (selected) 2.dp.toPx() else 1.dp.toPx(),
+                    pathEffect = if (selected) null else PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 3.dp.toPx())))
+            )
         }
     }
 }
@@ -2836,12 +2959,12 @@ private fun IslandPreviewText(
             titleWidth + (if (showLabel) labelWidth else 0) + width(detail, detailStyle) + gap <= available
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             if (showLabel) Text(label, style = detailStyle, color = Color.LightGray, maxLines = 1,
-                modifier = Modifier.clickable(onClickLabel = labelField.label) { onEdit(labelField) })
+                 modifier = Modifier.stageSlot(labelField, onEdit))
             Text(title, style = titleStyle, color = titleColor, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.clickable(onClickLabel = titleField.label) { onEdit(titleField) }
+                 modifier = Modifier.stageSlot(titleField, onEdit)
                     .padding(vertical = 5.dp))
             if (showDetail) Text(detail, style = detailStyle, color = Color.LightGray, maxLines = 1,
-                modifier = Modifier.clickable(onClickLabel = detailField.label) { onEdit(detailField) })
+                 modifier = Modifier.stageSlot(detailField, onEdit))
         }
     }
 }
@@ -2852,6 +2975,8 @@ private fun LiveIslandPreviewCard(
     trigger: TriggerConditionConfig,
     page: IslandPreviewPage,
     onPageChange: (IslandPreviewPage) -> Unit,
+    activeSlot: IslandEditorField?,
+    onVisualChange: (IslandVisualConfig) -> Unit,
     onEdit: (IslandEditorField) -> Unit
 ) {
     val context = LocalContext.current
@@ -2884,8 +3009,30 @@ private fun LiveIslandPreviewCard(
     val rightContentField = if (visual.bigRightZoneType == BigIslandRightZoneType.ICON_ONLY) {
         IslandEditorField.RIGHT_MODULE
     } else IslandEditorField.RIGHT_CONTENT
-    fun Modifier.edit(field: IslandEditorField) =
-        clickable(onClickLabel = field.label) { onEdit(field) }
+    var showSlots by rememberSaveable { mutableStateOf(true) }
+    val haptic = LocalHapticFeedback.current
+    val canSwap = !timer && rightZone == BigIslandRightZoneType.TEXT_PAIR &&
+        visual.bigRightZoneType == BigIslandRightZoneType.TEXT_PAIR
+    val swap by rememberUpdatedState {
+        val leftTitle = visual.bigLeftFrontTitleTemplate.ifBlank { visual.bigLeftTitleTemplate }
+        val rightTitle = visual.bigRightTitleTemplate.ifBlank { visual.smallIslandTextTemplate }
+        onVisualChange(visual.copy(
+            bigLeftFrontTitleTemplate = rightTitle,
+            bigLeftTitleTemplate = rightTitle,
+            bigRightTitleTemplate = leftTitle,
+            smallIslandTextTemplate = leftTitle,
+            bigLeftContentTemplate = visual.bigRightContentTemplate,
+            bigRightContentTemplate = visual.bigLeftContentTemplate,
+            bigLeftIconSource = visual.bigRightIconSource,
+            bigRightIconSource = visual.bigLeftIconSource,
+            bigLeftUseHighlight = visual.accentValueText,
+            accentValueText = visual.bigLeftUseHighlight
+        ))
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    @Composable
+    fun Modifier.edit(field: IslandEditorField) = stageSlot(field, onEdit)
 
     @Composable
     fun IconSlot(source: IslandIconSource, size: Int = 20) {
@@ -2914,14 +3061,29 @@ private fun LiveIslandPreviewCard(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                "Предпросмотр · нажмите на элемент для настройки",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (page == IslandPreviewPage.ISLAND && canSwap) "Нажмите на слот или перетащите для обмена"
+                    else "Предпросмотр · нажмите на элемент для настройки", Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (page == IslandPreviewPage.ISLAND && canSwap) {
+                    IconButton(onClick = { swap() }) { Icon(Icons.Default.SwapHoriz, tr("Поменять слоты местами")) }
+                }
+                IconToggleButton(showSlots, { showSlots = it }) {
+                    Icon(Icons.Default.GridView, tr("Подсветка слотов"),
+                        tint = if (showSlots) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
 
-            if (page == IslandPreviewPage.SMALL) {
+            CompositionLocalProvider(LocalStageSlots provides (showSlots to activeSlot)) {
+            AnimatedContent(page, modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center,
+                transitionSpec = {
+                    (fadeIn(tween(160)) togetherWith fadeOut(tween(100))).using(
+                        SizeTransform(clip = false) { _, _ ->
+                            spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow)
+                        }
+                    )
+                }, label = "Island preview") { shownPage ->
+            if (shownPage == IslandPreviewPage.SMALL) {
                 if (visual.smallIslandIconSource == IslandIconSource.NONE) {
                     Text("В малом острове нет иконки", style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.edit(IslandEditorField.ICON).padding(vertical = 8.dp))
@@ -2938,12 +3100,32 @@ private fun LiveIslandPreviewCard(
                 }
             }
 
-            if (page == IslandPreviewPage.ISLAND) {
+            if (shownPage == IslandPreviewPage.ISLAND) {
                 val valueColor = if (visual.accentValueText) accentColor else Color.White
+                val drag = if (canSwap) Modifier.pointerInput(haptic) {
+                    var start = 0f
+                    var target = 0f
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = {
+                            start = it.x
+                            target = start
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        },
+                        onDragEnd = {
+                            if ((start < size.width / 2f) != (target < size.width / 2f) &&
+                                target in 0f..size.width.toFloat()) swap()
+                        }
+                    ) { change, amount ->
+                        change.consume()
+                        target += amount.x
+                    }
+                } else Modifier
                 Row(
-                    modifier = Modifier.width(188.dp).heightIn(min = 34.dp)
+                    // Use the physical size of the HyperIsland status-bar capsule.
+                    modifier = Modifier.width(168.dp).height(34.dp)
                         .clip(CircleShape)
                         .background(Color.Black)
+                        .then(drag)
                         .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -2986,7 +3168,7 @@ private fun LiveIslandPreviewCard(
                     }
                 }
             }
-            if (page == IslandPreviewPage.CARD) {
+            if (shownPage == IslandPreviewPage.CARD) {
                 val dark = isSystemInDarkTheme()
                 val focusOptions = visual.nativeOptions.takeIf {
                     visual.editorMode(LiveUpdates.isSupported(context)) == IslandEditorMode.FOCUS
@@ -3026,24 +3208,26 @@ private fun LiveIslandPreviewCard(
                             modifier = Modifier.fillMaxWidth().edit(IslandEditorField.CARD_BLOCK)
                                 .clip(RoundedCornerShape(8.dp)).background(cardAccentColor.copy(alpha = 0.12f)).padding(6.dp))
                     }
+                    if (!timer && visual.actionMode != CustomActionType.NONE) {
+                        Text(visual.actionMode.label, color = cardTitle, style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(vertical = 4.dp).clip(CircleShape)
+                                .background(cardAccentColor.copy(alpha = 0.16f))
+                                .edit(IslandEditorField.CARD_ACTION)
+                                .padding(horizontal = 10.dp, vertical = 5.dp))
+                    }
                 }
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.fillMaxWidth().selectableGroup()
-            ) {
-                IslandPreviewPage.entries.forEach { option ->
-                    HyperOsChoice(option == page, { onPageChange(option) },
-                        label = { Text(option.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.weight(1f))
-                }
             }
+            }
+            StudioSegments(IslandPreviewPage.entries, page, IslandPreviewPage::label,
+                Modifier.padding(top = 8.dp), onPageChange)
         }
     }
 }
 
 private enum class IslandPreviewPage(val label: String) {
-    ISLAND("Большой"), SMALL("Малый"), CARD("Карточка")
+    SMALL("Малый"), ISLAND("Большой"), CARD("Карточка")
 }
 
 private data class UserApp(val label: String, val packageName: String, val icon: Drawable?)
@@ -3086,11 +3270,10 @@ private fun EditorSection(
     title: String,
     subtitle: String,
     icon: ImageVector,
-    reveal: IslandEditorRequest? = null,
+    expandedInitially: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    LaunchedEffect(reveal) { if (reveal != null) expanded = true }
+    var expanded by rememberSaveable { mutableStateOf(expandedInitially) }
     HyperOsCard(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -3102,8 +3285,7 @@ private fun EditorSection(
             }
             Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
         }
-        if (expanded) {
-            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+        AnimatedVisibility(expanded) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
         }
@@ -3270,7 +3452,7 @@ private fun FlowRowChips(items: List<String>, label: (String) -> String = { it }
     }
 }
 
-private val userFriendlyPalette = listOf(
+internal val userFriendlyPalette = listOf(
     "#FFFFFF", "#F4F4F6", "#DDE1E7", "#9AA0AA", "#5B5B60", "#17181C", "#1C1D21",
     "#F44336", "#E91E63", "#9C27B0", "#673AB7", "#3F51B5", "#2196F3", "#03A9F4",
     "#00BCD4", "#009688", "#4CAF50", "#8BC34A", "#CDDC39", "#FFEB3B", "#FFC107",
@@ -3286,91 +3468,17 @@ private fun PaletteColorField(
     allowAuto: Boolean = false,
     allowInherit: Boolean = false
 ) {
-    var open by remember { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .clickable { open = true }.padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Surface(
-            modifier = Modifier.size(34.dp),
-            shape = CircleShape,
-            color = runCatching { Color(AndroidColor.parseColor(value.ifBlank { "#F4F4F6" })) }
-                .getOrDefault(MaterialTheme.colorScheme.surface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {}
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                when {
-                    allowInherit && value.isBlank() -> "Как на острове"
-                    allowSystemDefault && value.isBlank() -> "Цвет темы устройства"
-                    value.isBlank() -> "Не задан"
-                    else -> colorName(value)
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Icon(Icons.Default.Palette, contentDescription = "Выбрать цвет")
-    }
-    if (open) HyperOsDialog(
-        onDismissRequest = { open = false },
-        title = { Text(label) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (allowAuto) {
-                    HyperOsButton(onClick = { onColorSelected(AUTO_ISLAND_COLOR); open = false },
-                        modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.AutoAwesome, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Авто · по иконке приложения")
-                    }
-                }
-                if (allowInherit) {
-                    HyperOsButton(onClick = { onColorSelected(""); open = false },
-                        modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.AutoAwesome, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Как на острове")
-                    }
-                }
-                if (allowSystemDefault) {
-                HyperOsButton(onClick = { onColorSelected(""); open = false }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.AutoAwesome, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Использовать цвет темы устройства")
-                    }
-                }
-                for (row in userFriendlyPalette.chunked(6)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        row.forEach { hex ->
-                            val selected = value.equals(hex, true)
-                            Box(
-                                Modifier.size(38.dp).clip(CircleShape)
-                                    .background(Color(AndroidColor.parseColor(hex)))
-                                    .then(if (selected) Modifier.padding(3.dp).border(
-                                        2.dp, MaterialTheme.colorScheme.primary, CircleShape
-                                    ) else Modifier)
-                                    .clickable { onColorSelected(hex); open = false },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (selected) Icon(Icons.Default.Check, null, modifier = Modifier.size(17.dp),
-                                    tint = if (hex in listOf("#FFFFFF", "#F4F4F6", "#FFEB3B", "#CDDC39")) Color.Black else Color.White)
-                            }
-                        }
-                        repeat(6 - row.size) { Spacer(Modifier.size(38.dp)) }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { open = false }) { Text("Закрыть") } }
+    AdaptiveColorPill(
+        label = label,
+        value = value,
+        onColorSelected = onColorSelected,
+        allowSystemDefault = allowSystemDefault,
+        allowAuto = allowAuto,
+        allowInherit = allowInherit
     )
 }
 
-private fun colorName(hex: String): String = when (hex.uppercase()) {
+internal fun colorName(hex: String): String = when (hex.uppercase()) {
     "AUTO" -> "Авто · по иконке приложения"
     "#FFFFFF" -> "Белый"
     "#17181C", "#1C1D21" -> "Почти чёрный"
@@ -3386,27 +3494,7 @@ private fun colorName(hex: String): String = when (hex.uppercase()) {
     else -> "Выбранный цвет"
 }
 
-private val templateTokens = listOf(
-    "{title}" to "Заголовок",
-    "{text}" to "Текст",
-    "{app_name}" to "Приложение",
-    "{progress_pct}" to "Прогресс %",
-    "{regex_1}" to "Значение из текста",
-    "{regex_2}" to "Второе значение",
-    "{battery_pct}" to "Заряд батареи",
-    "{charging_status}" to "Статус зарядки",
-    "{bt_device}" to "Bluetooth-устройство",
-    "{net_type}" to "Тип сети",
-    "{time}" to "Время",
-    "{timer}" to "Таймер",
-    "{channel}" to "Канал",
-    "{bigtext}" to "Полный текст",
-    "{subtext}" to "Доп. текст",
-    "{pkg}" to "Пакет приложения", "{battery_temp}" to "Температура батареи",
-    "{progress}" to "Число прогресса", "{ringer_mode}" to "Режим звука", "{clipboard}" to "Буфер обмена"
-)
-
-private fun TriggerConditionConfig.hasTemplateToken(token: String): Boolean = when (token) {
+internal fun TriggerConditionConfig.hasTemplateToken(token: String): Boolean = when (token) {
     "{regex_1}", "{regex_2}" -> sourceType.providesRegex && regexPattern.isNotBlank()
     "{progress_pct}", "{progress}" -> sourceType.providesProgress
     "{channel}", "{bigtext}", "{subtext}", "{pkg}" -> sourceType == TriggerSourceType.NOTIFICATION
@@ -3426,7 +3514,6 @@ private val TriggerSourceType.providesProgress: Boolean
 private val TriggerSourceType.providesRegex: Boolean
     get() = this == TriggerSourceType.NOTIFICATION || this == TriggerSourceType.CLIPBOARD_MATCH
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TemplateBuilderField(
     label: String,
@@ -3437,138 +3524,54 @@ private fun TemplateBuilderField(
     placeholder: String? = null,
     trigger: TriggerConditionConfig
 ) {
-    val availableTokens = remember(trigger.sourceType, trigger.regexPattern) {
-        templateTokens.filter { (token, _) -> trigger.hasTemplateToken(token) }
-    }
-    val blocks = remember(value) { parseTemplateBlocks(value) }
-    var selected by remember { mutableIntStateOf(-1) }
-    var textEditor by remember { mutableStateOf<Int?>(null) }
-    var textDraft by remember { mutableStateOf("") }
-    var showTokens by remember { mutableStateOf(false) }
-    var replaceVariable by remember { mutableStateOf(false) }
-    fun update(parts: List<TemplateBlock>) { onValueChange(parts.asTemplate()) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Surface(shape = RoundedCornerShape(14.dp), border = androidx.compose.foundation.BorderStroke(
-            1.dp, MaterialTheme.colorScheme.outlineVariant), modifier = Modifier.fillMaxWidth()) {
-            FlowRow(Modifier.fillMaxWidth().padding(10.dp).heightIn(min = 44.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (blocks.isEmpty()) Text(placeholder ?: "Добавьте текст или данные события",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                blocks.forEachIndexed { index, block ->
-                    InputChip(
-                        selected = selected == index,
-                        onClick = {
-                            selected = index
-                            if (block.variable) {
-                                replaceVariable = true
-                                showTokens = true
-                            } else {
-                                textDraft = block.value; textEditor = index
-                            }
-                        },
-                        label = { Text(if (block.variable) templateTokens.firstOrNull { it.first == block.value }?.second
-                            ?: block.value.removeSurrounding("{", "}").replace('_', ' ')
-                            else if (block.value.isBlank()) "Пробел" else block.value.replace("\n", " ↵ "),
-                            maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                        leadingIcon = { Icon(if (block.variable) Icons.Default.DataObject else Icons.Default.TextFields,
-                            null, Modifier.size(16.dp)) },
-                        trailingIcon = {
-                            Icon(Icons.Default.Close, "Удалить блок", Modifier.size(20.dp).clickable {
-                                update(blocks.filterIndexed { i, _ -> i != index }); selected = -1
-                            })
-                        }
-                    )
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { textDraft = ""; textEditor = -1 }, contentPadding = PaddingValues(4.dp)) {
-                Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Text("Текст")
-            }
-            TextButton(onClick = {
-                showTokens = !showTokens || replaceVariable
-                replaceVariable = false
-            }, contentPadding = PaddingValues(4.dp)) {
-                Icon(Icons.Default.DataObject, null, Modifier.size(16.dp)); Text("Данные события")
-            }
-        }
-        if (selected in blocks.indices) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Положение блока", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                IconButton(enabled = selected > 0, onClick = {
-                    val next = blocks.toMutableList(); val block = next.removeAt(selected)
-                    next.add(selected - 1, block); selected--; update(next)
-                }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Передвинуть влево", Modifier.size(18.dp)) }
-                IconButton(enabled = selected < blocks.lastIndex, onClick = {
-                    val next = blocks.toMutableList(); val block = next.removeAt(selected)
-                    next.add(selected + 1, block); selected++; update(next)
-                }) { Icon(Icons.AutoMirrored.Filled.ArrowForward, "Передвинуть вправо", Modifier.size(18.dp)) }
-            }
-        }
-        AnimatedVisibility(showTokens) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        availableTokens.forEach { (token, title) ->
-                            SuggestionChip(
-                                onClick = {
-                                    val next = blocks.toMutableList()
-                                    if (replaceVariable && selected in next.indices && next[selected].variable) {
-                                        next[selected] = TemplateBlock(token, true)
-                                    }
-                                    else {
-                                        val index = if (selected in next.indices) selected + 1 else next.size
-                                        next.add(index, TemplateBlock(token, true)); selected = index
-                                    }
-                                    update(next); showTokens = false
-                                },
-                                label = { Text(title, maxLines = 1) }
-                            )
-                        }
-            }
-        }
-    }
-    if (textEditor != null) HyperOsDialog(
-        onDismissRequest = { textEditor = null }, title = { Text("Обычный текст") },
-        text = { HyperOsTextField(textDraft, { textDraft = it }, modifier = Modifier.fillMaxWidth(),
-            singleLine = singleLine, placeholder = { Text("Например: Осталось ") }) },
-        confirmButton = { TextButton(onClick = {
-            val next = blocks.toMutableList()
-            val index = textEditor ?: -1
-            if (index in next.indices) {
-                if (textDraft.isEmpty()) next.removeAt(index) else next[index] = TemplateBlock(textDraft, false)
-            } else if (textDraft.isNotEmpty()) {
-                val insertion = if (selected in next.indices) selected + 1 else next.size
-                next.add(insertion, TemplateBlock(textDraft, false))
-            }
-            update(next); selected = -1; textEditor = null
-        }) { Text("Готово") } },
-        dismissButton = { TextButton(onClick = { textEditor = null }) { Text("Отмена") } }
+    InlineTemplateEditor(
+        label = label,
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        singleLine = singleLine,
+        placeholder = placeholder,
+        trigger = trigger
     )
 }
 
 /**
- * Вкладка 1: Список правил, настройка триггеров и запуск таймера острова.
+ * Вкладка 1: компактный список правил, контекстные действия и запуск таймера.
  */
 @Composable
 fun RulesAndTriggersTab(
     rules: List<IslandAutomationRule>,
     onSelectForEdit: (IslandAutomationRule) -> Unit,
-    onCreateNew: () -> Unit,
+    onCreateNew: (IslandAutomationRule?) -> Unit,
     onToggle: (String, Boolean) -> Unit,
     onDelete: (String) -> Unit,
-    onStartCustomTimer: (Int, IslandAutomationRule) -> Unit
+    onStartCustomTimer: (Int, IslandAutomationRule) -> Unit,
+    onDuplicate: (IslandAutomationRule) -> Unit,
+    onTest: (IslandAutomationRule) -> Unit,
+    testEnabled: Boolean
 ) {
+    var showCreateSheet by rememberSaveable { mutableStateOf(false) }
+    var menuRuleId by remember { mutableStateOf<String?>(null) }
+    var rulePendingDelete by remember { mutableStateOf<IslandAutomationRule?>(null) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Мои острова", style = MaterialTheme.typography.headlineSmall)
-                Text("Включено ${rules.count { it.enabled }} из ${rules.size} · настройте событие и оформление",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                HyperOsButton(onClick = onCreateNew, Modifier.fillMaxWidth(), prominent = true) {
+                Text(
+                    rulesTabEnabledSummary(rules.count { it.enabled }, rules.size),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                HyperOsButton(
+                    onClick = { showCreateSheet = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    prominent = true
+                ) {
                     Icon(Icons.Default.Add, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
                     Text("Новое правило")
@@ -3576,61 +3579,195 @@ fun RulesAndTriggersTab(
             }
         }
 
-        items(rules, key = { it.id }) { rule ->
-            HyperOsCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onSelectForEdit(rule) }
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+        if (rules.isEmpty()) {
+            item {
+                HyperOsCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        HyperOsSettingsIcon(sourceIcon(rule.trigger.sourceType))
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(rule.name, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                sourceName(rule.trigger.sourceType),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        HyperOsSwitch(
-                            checked = rule.enabled,
-                            onCheckedChange = { onToggle(rule.id, it) },
-                            modifier = Modifier.semantics { contentDescription = rule.name }
+                        Icon(
+                            Icons.Default.Tune,
+                            contentDescription = null,
+                            modifier = Modifier.size(30.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text("Пока нет правил", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Создайте первое правило — выберите событие и настройте оформление.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+            }
+        }
 
-                    Spacer(Modifier.height(6.dp))
+        items(rules, key = { it.id }) { rule ->
+            RuleCompactCard(
+                rule = rule,
+                testEnabled = testEnabled,
+                menuExpanded = menuRuleId == rule.id,
+                onOpenMenu = { menuRuleId = rule.id },
+                onDismissMenu = { if (menuRuleId == rule.id) menuRuleId = null },
+                onClick = { onSelectForEdit(rule) },
+                onToggle = { onToggle(rule.id, it) },
+                onDuplicate = {
+                    menuRuleId = null
+                    onDuplicate(rule)
+                },
+                onTest = {
+                    menuRuleId = null
+                    if (testEnabled) onTest(rule)
+                },
+                onStartTimer = {
+                    menuRuleId = null
+                    onStartCustomTimer(rule.trigger.timerDurationSeconds, rule)
+                },
+                onDelete = {
+                    menuRuleId = null
+                    rulePendingDelete = rule
+                }
+            )
+        }
+    }
+
+    if (showCreateSheet) {
+        NewRuleSheet(
+            onDismiss = { showCreateSheet = false },
+            onCreate = { preset ->
+                showCreateSheet = false
+                onCreateNew(preset)
+            }
+        )
+    }
+
+    rulePendingDelete?.let { rule ->
+        HyperOsDialog(
+            onDismissRequest = { rulePendingDelete = null },
+            title = { Text("Удалить правило?") },
+            text = { Text(rulesTabDeleteMessage(rule.name)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    rulePendingDelete = null
+                    onDelete(rule.id)
+                }) {
+                    Text("Удалить", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { rulePendingDelete = null }) { Text("Отмена") }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RuleCompactCard(
+    rule: IslandAutomationRule,
+    testEnabled: Boolean,
+    menuExpanded: Boolean,
+    onOpenMenu: () -> Unit,
+    onDismissMenu: () -> Unit,
+    onClick: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+    onDuplicate: () -> Unit,
+    onTest: () -> Unit,
+    onStartTimer: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Box {
+        HyperOsCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClickLabel = tr("Действия с правилом"),
+                    onLongClick = onOpenMenu
+                ),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HyperOsSettingsIcon(sourceIcon(rule.trigger.sourceType))
+                Spacer(Modifier.width(10.dp))
+                Column(
+                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
                     Text(
-                        buildTriggerSummaryText(rule),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        rule.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-
-                    Spacer(Modifier.height(8.dp))
-                    Text("Сценарий: ${rule.visual.businessScene.label}", style = MaterialTheme.typography.bodySmall,
+                    Text(
+                        compactRuleSubtitle(rule),
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically) {
-                            if (rule.trigger.sourceType == TriggerSourceType.CUSTOM_TIMER) {
-                                TextButton(onClick = {
-                                    onStartCustomTimer(rule.trigger.timerDurationSeconds, rule)
-                                }) {
-                                    Text("Запустить")
-                                }
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                HyperOsSwitch(
+                    checked = rule.enabled,
+                    onCheckedChange = onToggle,
+                    modifier = Modifier.semantics { contentDescription = rule.name }
+                )
+                Box {
+                    IconButton(onClick = onOpenMenu) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = rulesTabActionsFor(rule.name)
+                        )
+                    }
+                    DropdownMenu(expanded = menuExpanded, onDismissRequest = onDismissMenu) {
+                        DropdownMenuItem(
+                            text = { Text("Изменить") },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = {
+                                onDismissMenu()
+                                onClick()
                             }
-                            TextButton(onClick = { onSelectForEdit(rule) }) {
-                                Text("Настроить")
-                            }
-                            IconButton(onClick = { onDelete(rule.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Удалить")
-                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Дублировать") },
+                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                            onClick = onDuplicate
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Тест") },
+                            leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                            enabled = testEnabled,
+                            onClick = onTest
+                        )
+                        if (rule.trigger.sourceType == TriggerSourceType.CUSTOM_TIMER) {
+                            DropdownMenuItem(
+                                text = { Text("Запустить таймер") },
+                                leadingIcon = { Icon(Icons.Default.Timer, contentDescription = null) },
+                                onClick = onStartTimer
+                            )
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = onDelete
+                        )
                     }
                 }
             }
@@ -3638,15 +3775,93 @@ fun RulesAndTriggersTab(
     }
 }
 
-private fun buildTriggerSummaryText(rule: IslandAutomationRule): String {
-    val t = rule.trigger
-    val parts = mutableListOf<String>()
-    if (t.packageFilter.isNotBlank()) parts.add("Приложений: ${t.packageFilter.split(',').count { it.isNotBlank() }}")
-    if (t.keywordContains.isNotBlank()) parts.add("Ключи: ${t.keywordContains}")
-    if (t.regexPattern.isNotBlank()) parts.add("Извлечение значения из текста")
-    if (t.onlyWithProgress) parts.add("Только с прогресс-баром")
-    if (parts.isEmpty()) parts.add(sourceHint(t.sourceType))
-    return parts.joinToString(" • ")
+private fun compactRuleSubtitle(rule: IslandAutomationRule): String {
+    val source = tr(sourceName(rule.trigger.sourceType))
+    val scene = rule.visual.businessScene
+    if (scene == IslandBusinessScene.CUSTOM ||
+        (rule.trigger.sourceType == TriggerSourceType.CUSTOM_TIMER && scene == IslandBusinessScene.TIMER)
+    ) {
+        return source
+    }
+    return "$source · ${tr(scene.label)}"
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NewRuleSheet(
+    onDismiss: () -> Unit,
+    onCreate: (IslandAutomationRule?) -> Unit
+) {
+    val presets = remember { IslandRuleRepository.createDefaultPresetRules() }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Новое правило", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Начните с готового шаблона или создайте пустое правило.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "Готовые шаблоны",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            presets.forEach { preset ->
+                HyperOsCard(
+                    modifier = Modifier.fillMaxWidth().clickable { onCreate(preset) },
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        HyperOsSettingsIcon(sourceIcon(preset.trigger.sourceType))
+                        Spacer(Modifier.width(12.dp))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                preset.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                compactRuleSubtitle(preset),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+            HyperOsButton(
+                onClick = { onCreate(null) },
+                modifier = Modifier.fillMaxWidth(),
+                prominent = true
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Пустое правило")
+            }
+        }
+    }
 }
 
 /**
@@ -3660,20 +3875,41 @@ fun IslandVisualConstructorTab(
     val context = LocalContext.current
     val liveSupported = remember(context) { LiveUpdates.isSupported(context) }
     val mode = rule.visual.editorMode(liveSupported)
-    var request by remember(rule.id, mode) { mutableStateOf<IslandEditorRequest?>(null) }
     var previewPage by rememberSaveable(rule.id) { mutableStateOf(IslandPreviewPage.ISLAND) }
+    var tab by rememberSaveable(rule.id) { mutableStateOf(RuleEditorTab.APPEARANCE) }
+    var slot by rememberSaveable(rule.id) { mutableStateOf<IslandEditorField?>(null) }
+    val updateVisual: (IslandVisualConfig) -> Unit = { onRuleChanged(rule.copy(visual = it)) }
     Column(Modifier.fillMaxSize()) {
         if (mode == IslandEditorMode.FOCUS) {
             Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
-                LiveIslandPreviewCard(rule.visual, rule.trigger, previewPage, { previewPage = it }) { field ->
-                    request = IslandEditorRequest(field) { completed ->
-                        if (request === completed) request = null
-                    }
-                }
+                LiveIslandPreviewCard(rule.visual, rule.trigger, previewPage, { previewPage = it },
+                    slot, updateVisual) { slot = it }
             }
         }
-        IslandRuleSettings(rule, mode, previewPage, request, onRuleChanged, Modifier.weight(1f))
+        StudioSegments(RuleEditorTab.entries, tab, RuleEditorTab::label,
+            Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { tab = it }
+        val stateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+        stateHolder.SaveableStateProvider(tab.name) {
+            IslandRuleSettings(rule, mode, previewPage, tab, { slot = it }, onRuleChanged, Modifier.weight(1f))
+        }
     }
+    val activeSlot = slot
+    if (activeSlot != null && mode == IslandEditorMode.FOCUS) {
+        StudioSheet(activeSlot.label, onDismiss = { slot = null }) {
+            when (activeSlot) {
+                IslandEditorField.ICON -> IslandIconEditor(rule.trigger, rule.visual, updateVisual)
+                IslandEditorField.CARD_ACTION -> IslandActionEditor(rule.trigger, rule.visual, updateVisual)
+                IslandEditorField.CARD_TITLE, IslandEditorField.CARD_CONTENT, IslandEditorField.CARD_BADGE,
+                IslandEditorField.CARD_BLOCK -> FocusNativeCardEditor(rule.trigger, rule.visual, updateVisual, activeSlot)
+                else -> FocusLayoutEditor(rule.trigger, rule.visual, updateVisual,
+                    left = activeSlot == IslandEditorField.LEFT_TITLE || activeSlot == IslandEditorField.LEFT_CONTENT)
+            }
+        }
+    }
+}
+
+private enum class RuleEditorTab(val label: String) {
+    APPEARANCE("Вид"), TRIGGER("Триггер"), BEHAVIOR("Поведение")
 }
 
 @Composable
@@ -3681,24 +3917,64 @@ private fun IslandRuleSettings(
     rule: IslandAutomationRule,
     mode: IslandEditorMode,
     previewPage: IslandPreviewPage,
-    request: IslandEditorRequest?,
+    tab: RuleEditorTab,
+    onSlot: (IslandEditorField) -> Unit,
     onRuleChanged: (IslandAutomationRule) -> Unit,
     modifier: Modifier
 ) {
-    val scrollState = rememberScrollState()
-    val trig = rule.trigger
-    var showAdvanced by remember(rule.id) { mutableStateOf(false) }
-    var showExtraFilters by remember(rule.id) { mutableStateOf(false) }
-    var sourceMenuOpen by remember { mutableStateOf(false) }
-
+    val updateVisual: (IslandVisualConfig) -> Unit = { onRuleChanged(rule.copy(visual = it)) }
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .verticalScroll(scrollState)
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Базовое название правила
+        when (tab) {
+            RuleEditorTab.TRIGGER -> TriggerSettings(rule, onRuleChanged)
+            RuleEditorTab.APPEARANCE -> IslandAppearanceEditor(rule, mode, previewPage, onSlot, updateVisual)
+            RuleEditorTab.BEHAVIOR -> {
+                if (rule.trigger.sourceType != TriggerSourceType.CUSTOM_TIMER) {
+                    RulePriorityEditor(rule, onRuleChanged)
+                }
+                SharedRuleBehavior(rule.trigger.sourceType, rule.visual, updateVisual)
+                if (mode == IslandEditorMode.FOCUS) {
+                    FocusBehaviorEditor(rule.trigger, rule.visual, IslandPreviewPage.ISLAND, updateVisual)
+                    FocusBehaviorEditor(rule.trigger, rule.visual, IslandPreviewPage.CARD, updateVisual)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RulePriorityEditor(rule: IslandAutomationRule, onRuleChanged: (IslandAutomationRule) -> Unit) {
+    EditorSection("Приоритет и повторы", "Порядок правил и поведение серии событий", Icons.Default.LowPriority,
+        expandedInitially = true) {
+        HapticScrubber("Приоритет правила", (0..10).toList(), rule.matchPriority, 0, Int::toString) {
+            onRuleChanged(rule.copy(matchPriority = it))
+        }
+        SettingToggle("Не запускать остальные правила",
+            "После показа острова следующие по порядку правила пропускаются",
+            rule.stopAfterMatch) { onRuleChanged(rule.copy(stopAfterMatch = it)) }
+        // Keep imported custom intervals available while moving through the presets.
+        val importedInterval = rememberSaveable(rule.id) { rule.quietIntervalSeconds }
+        HapticScrubber("Не раскрывать повторно",
+            (listOf(0, 5, 15, 30, 60, 120, 300) + importedInterval).distinct().sorted(),
+            rule.quietIntervalSeconds, 0, { if (it == 0) tr("Выключено") else "${it} ${tr("сек")}" }) {
+            onRuleChanged(rule.copy(quietIntervalSeconds = it))
+        }
+        Text("В течение этого интервала новые события обновляют остров без повторного всплытия.",
+            style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun TriggerSettings(rule: IslandAutomationRule, onRuleChanged: (IslandAutomationRule) -> Unit) {
+    val trig = rule.trigger
+    var showExtraFilters by rememberSaveable(rule.id) { mutableStateOf(false) }
+    var sourceMenuOpen by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         HyperOsTextField(
             value = rule.name,
             onValueChange = { onRuleChanged(rule.copy(name = it)) },
@@ -3707,7 +3983,6 @@ private fun IslandRuleSettings(
             singleLine = true
         )
 
-        // РАЗДЕЛ 1: НАСТРОЙКА ИСТОЧНИКА ТРИГГЕРА И ФИЛЬТРОВ
         HyperOsCard(Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Событие", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -3772,17 +4047,18 @@ private fun IslandRuleSettings(
                         placeholder = { Text("код, заказ, доставка") },
                         modifier = Modifier.fillMaxWidth()
                     )
+                    NotificationFilterPresets(trig) { onRuleChanged(rule.copy(trigger = it)) }
                     TextButton(onClick = { showExtraFilters = !showExtraFilters }) {
                         Icon(if (showExtraFilters) Icons.Default.ExpandLess else Icons.Default.Tune, null)
                         Spacer(Modifier.width(6.dp))
-                        Text(if (showExtraFilters) "Скрыть фильтры" else "Другие условия")
+                        Text(if (showExtraFilters) "Скрыть фильтры" else "Фильтры")
                     }
                     AnimatedVisibility(showExtraFilters) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     HyperOsTextField(
                         value = trig.channelIdFilter,
                         onValueChange = { onRuleChanged(rule.copy(trigger = trig.copy(channelIdFilter = it))) },
-                        label = { Text("Фильтр канала уведомлений (channelId)") },
+                        label = { Text("Канал уведомлений") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
@@ -3804,29 +4080,7 @@ private fun IslandRuleSettings(
                     TemplateVariableEngine.regexError(trig.regexPattern)?.let { message ->
                         Text("Ошибка regex: $message", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                     }
-                    if (trig.regexPattern.isNotBlank()) {
-                        val sampleGroups = sampleEventContext(trig, 50).regexGroups.regexValues()
-                        Text(
-                            if (sampleGroups.isEmpty()) "На тестовом тексте совпадений нет"
-                            else "Тестовое совпадение: " + sampleGroups.joinToString(" · "),
-                            color = if (sampleGroups.isEmpty()) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.primary,
-                            fontSize = 12.sp
-                        )
-                    }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(
-                            "Код из SMS" to "\\b(\\d{4,8})\\b",
-                            "Номер заказа" to "(?:заказ|order)[^\\d]*(\\d+)",
-                            "Трек-номер" to "\\b([A-Z]{2}\\d{9}[A-Z]{2})\\b"
-                        ).forEach { (title, pattern) ->
-                            AssistChip(
-                                onClick = { onRuleChanged(rule.copy(trigger = trig.copy(regexPattern = pattern, requireRegexMatch = true))) },
-                                label = { Text(title) },
-                                leadingIcon = { Icon(Icons.Default.AutoFixHigh, null, Modifier.size(16.dp)) }
-                            )
-                        }
-                    }
+                    if (trig.regexPattern.isNotBlank()) RegexSampleTester(trig)
 
                     if (trig.regexPattern.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
@@ -3847,7 +4101,7 @@ private fun IslandRuleSettings(
                             checked = trig.onlyOngoing,
                             onCheckedChange = { onRuleChanged(rule.copy(trigger = trig.copy(onlyOngoing = it))) }
                         )
-                        Text("Только постоянные уведомления (ongoing)", fontSize = 13.sp)
+                        Text("Только постоянные уведомления", fontSize = 13.sp)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
@@ -3886,6 +4140,7 @@ private fun IslandRuleSettings(
                         label = { Text("Regex для текста буфера обмена ({regex_1})") },
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (trig.regexPattern.isNotBlank()) RegexSampleTester(trig)
                     if (trig.regexPattern.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(trig.requireRegexMatch, { onRuleChanged(rule.copy(trigger = trig.copy(requireRegexMatch = it))) })
                         Text("Только при совпадении Regex", fontSize = 13.sp)
@@ -3904,27 +4159,65 @@ private fun IslandRuleSettings(
             }
         }
 
-        if (trig.sourceType != TriggerSourceType.CUSTOM_TIMER) {
-            EditorSection("Приоритет и повторы", "Порядок правил и поведение серии событий", Icons.Default.LowPriority) {
-                Text("Приоритет правила: ${rule.matchPriority}", style = MaterialTheme.typography.titleSmall)
-                Slider(rule.matchPriority.toFloat(), { onRuleChanged(rule.copy(matchPriority = it.toInt())) },
-                    valueRange = 0f..10f, steps = 9)
-                SettingToggle("Не запускать остальные правила",
-                    "После показа острова следующие по порядку правила пропускаются",
-                    rule.stopAfterMatch) { onRuleChanged(rule.copy(stopAfterMatch = it)) }
-                Text("Не раскрывать повторно", style = MaterialTheme.typography.titleSmall)
-                ChoiceChips((listOf(0, 5, 15, 30, 60, 120, 300) + rule.quietIntervalSeconds).distinct().sorted(),
-                    rule.quietIntervalSeconds, { if (it == 0) "Выключено" else "$it сек" }) {
-                    onRuleChanged(rule.copy(quietIntervalSeconds = it))
-                }
-                Text("В течение этого интервала новые события обновляют остров без повторного всплытия.",
-                    style = MaterialTheme.typography.bodySmall)
-            }
-        }
+    }
+}
 
-        IslandAppearanceEditor(rule, mode, previewPage, request, showAdvanced, { showAdvanced = !showAdvanced }) {
-            onRuleChanged(rule.copy(visual = it))
+@Composable
+private fun NotificationFilterPresets(trigger: TriggerConditionConfig, onChange: (TriggerConditionConfig) -> Unit) {
+    val presets = listOf(
+        Triple("Код из SMS", "\\b(\\d{4,8})\\b", Icons.Default.Key),
+        Triple("Номер заказа", "(?:заказ|order)[^\\d]*(\\d+)", Icons.Default.ShoppingBag),
+        Triple("Трек-номер", "\\b([A-Z]{2}\\d{9}[A-Z]{2})\\b", Icons.Default.LocalShipping)
+    )
+    Text("Быстрые фильтры", style = MaterialTheme.typography.titleSmall)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        presets.forEach { (label, pattern, icon) ->
+            FilterChip(trigger.regexPattern == pattern && trigger.requireRegexMatch,
+                { onChange(trigger.copy(regexPattern = pattern, requireRegexMatch = true)) },
+                label = { Text(label) }, leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) }, border = null)
         }
+        FilterChip(trigger.onlyWithProgress, { onChange(trigger.copy(onlyWithProgress = !trigger.onlyWithProgress)) },
+            label = { Text("Прогресс") },
+            leadingIcon = { Icon(Icons.Default.Download, null, Modifier.size(18.dp)) }, border = null)
+        FilterChip(!trigger.requireRegexMatch && !trigger.onlyWithProgress,
+            { onChange(trigger.copy(requireRegexMatch = false, onlyWithProgress = false)) },
+            label = { Text("Без проверки формата") }, border = null)
+    }
+}
+
+@Composable
+private fun RegexSampleTester(trigger: TriggerConditionConfig) {
+    var edited by rememberSaveable { mutableStateOf<String?>(null) }
+    val defaultText = when (trigger.regexPattern) {
+        "(?:заказ|order)[^\\d]*(\\d+)" -> "Заказ #849"
+        "\\b([A-Z]{2}\\d{9}[A-Z]{2})\\b" -> "Трек-номер: RR123456789CN"
+        else -> "Код: 482910"
+    }
+    val sample = edited ?: tr(defaultText)
+    val groups by produceState<List<String>?>(null, trigger.regexPattern, sample) {
+        value = null
+        delay(180)
+        value = withContext(Dispatchers.Default) { TemplateVariableEngine.extractRegexGroups(trigger.regexPattern, sample) }
+    }
+    HyperOsTextField(sample, { edited = it.take(240) }, label = { Text("Текст для проверки") },
+        modifier = Modifier.fillMaxWidth())
+    val result = groups ?: return
+    val group = result.drop(1).firstOrNull(String::isNotEmpty) ?: result.firstOrNull().orEmpty()
+    val start = if (group.isEmpty()) -1 else sample.indexOf(group)
+    if (start >= 0) {
+        val colors = MaterialTheme.colorScheme
+        Text(buildAnnotatedString {
+            append(sample.substring(0, start))
+            withStyle(SpanStyle(background = colors.tertiaryContainer, color = colors.onTertiaryContainer,
+                fontWeight = FontWeight.Bold)) { append(group) }
+            append(sample.substring(start + group.length))
+        }, style = MaterialTheme.typography.bodySmall)
+        val captured = result.regexValues()
+        if (captured.isNotEmpty()) Text("${tr("Совпадения")}: ${captured.joinToString(" · ")}",
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    } else {
+        Text("На тестовом тексте совпадений нет", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -3953,38 +4246,8 @@ private enum class IslandEditorField(val label: String) {
     RIGHT_CONTENT("Дополнительная строка справа"),
     LEFT_TITLE("Заголовок слева"),
     LEFT_CONTENT("Описание слева"),
-    ICON("Иконка в острове")
-}
-
-// Each tap is a new request, including repeated taps on the same preview element.
-private class IslandEditorRequest(
-    val field: IslandEditorField,
-    val onComplete: (IslandEditorRequest) -> Unit
-)
-
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable
-private fun Modifier.editorField(reveal: IslandEditorRequest?, field: IslandEditorField): Modifier {
-    val request = reveal?.takeIf { it.field == field }
-    val focus = remember { FocusRequester() }
-    val bringIntoView = remember { BringIntoViewRequester() }
-    var placed by remember { mutableStateOf(false) }
-    var focused by remember { mutableStateOf(false) }
-    LaunchedEffect(request, placed) {
-        if (request != null && placed) {
-            focus.requestFocus()
-            bringIntoView.bringIntoView()
-            request.onComplete(request)
-        }
-    }
-    return fillMaxWidth()
-        .onGloballyPositioned { placed = true }
-        .bringIntoViewRequester(bringIntoView)
-        .focusRequester(focus)
-        .onFocusChanged { focused = it.isFocused }
-        .focusable()
-        .then(if (focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp)) else Modifier)
-        .padding(6.dp)
+    ICON("Иконка в острове"),
+    CARD_ACTION("Кнопки карточки")
 }
 
 @Composable
@@ -3992,9 +4255,7 @@ private fun IslandAppearanceEditor(
     rule: IslandAutomationRule,
     mode: IslandEditorMode,
     previewPage: IslandPreviewPage,
-    request: IslandEditorRequest?,
-    showAdvanced: Boolean,
-    onToggleAdvanced: () -> Unit,
+    onSlot: (IslandEditorField) -> Unit,
     onChange: (IslandVisualConfig) -> Unit
 ) {
     val context = LocalContext.current
@@ -4004,11 +4265,7 @@ private fun IslandAppearanceEditor(
     val timer = source == TriggerSourceType.CUSTOM_TIMER
     val liveSupported = remember(context) { LiveUpdates.isSupported(context) }
     val cardPage = previewPage == IslandPreviewPage.CARD
-    val cardRequest = request?.takeIf {
-        it.field in setOf(IslandEditorField.CARD_TITLE, IslandEditorField.CARD_CONTENT,
-            IslandEditorField.CARD_BADGE, IslandEditorField.CARD_BLOCK)
-    }
-    EditorSection("Оформление", "Тип острова и общие параметры", Icons.Default.Palette) {
+    EditorSection("Оформление", mode.label, Icons.Default.Palette, expandedInitially = mode != IslandEditorMode.FOCUS) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ChoiceChips(
                 IslandEditorMode.entries.filter {
@@ -4033,10 +4290,6 @@ private fun IslandAppearanceEditor(
                     useRawJsonOverride = selected == IslandEditorMode.JSON,
                 ))
             }
-            SettingToggle("Скрывать уведомление на экране блокировки",
-                "Содержимое заменяется маской ****** до разблокировки",
-                visual.hideOnLockscreen) { onChange(visual.copy(hideOnLockscreen = it)) }
-
             when (mode) {
                 IslandEditorMode.FOCUS -> Unit
                 IslandEditorMode.MEDIA -> Text("Работает с реальным уведомлением плеера. Управление передаётся плееру, раскладку выбирает HyperOS.",
@@ -4067,6 +4320,68 @@ private fun IslandAppearanceEditor(
                 )
             }
 
+        }
+    }
+
+    when (mode) {
+        IslandEditorMode.MEDIA -> Unit
+        IslandEditorMode.JSON, IslandEditorMode.LIVE -> if (!timer) {
+            EditorSection("Кнопки карточки", "Действия для этого источника", Icons.Default.TouchApp) {
+                IslandActionEditor(trigger, visual, onChange)
+            }
+        }
+        IslandEditorMode.FOCUS -> {
+            if (cardPage) {
+                StudioSlotButtons(listOf(IslandEditorField.CARD_TITLE, IslandEditorField.CARD_CONTENT,
+                    IslandEditorField.CARD_BADGE, IslandEditorField.CARD_BLOCK), onSlot)
+                EditorSection("Карточка HyperOS", "Основной блок и системная анимация", Icons.Default.Palette) {
+                    FocusNativeCardEditor(trigger, visual, onChange)
+                }
+                CardColorsEditor(visual, onChange)
+                if (!timer) StudioSlotButtons(listOf(IslandEditorField.CARD_ACTION), onSlot)
+            } else {
+                val fields = if (previewPage == IslandPreviewPage.SMALL) {
+                    listOf(IslandEditorField.ICON, IslandEditorField.LEFT_TITLE, IslandEditorField.RIGHT_MODULE)
+                } else listOf(IslandEditorField.LEFT_TITLE, IslandEditorField.RIGHT_MODULE, IslandEditorField.ICON)
+                StudioSlotButtons(fields, onSlot)
+                HyperOsCard {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        PaletteColorField("Цвет острова", visual.highlightColorHex,
+                            onColorSelected = { onChange(visual.copy(highlightColorHex = it)) }, allowAuto = true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioSlotButtons(fields: List<IslandEditorField>, onSlot: (IslandEditorField) -> Unit) {
+    HyperOsCard {
+        Column(Modifier.fillMaxWidth()) {
+            fields.forEach { field ->
+                ListItem(
+                    headlineContent = { Text(field.label) },
+                    trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable { onSlot(field) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SharedRuleBehavior(
+    source: TriggerSourceType,
+    visual: IslandVisualConfig,
+    onChange: (IslandVisualConfig) -> Unit
+) {
+    HyperOsCard {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingToggle("Скрывать уведомление на экране блокировки",
+                "Содержимое заменяется маской ****** до разблокировки",
+                visual.hideOnLockscreen) { onChange(visual.copy(hideOnLockscreen = it)) }
             if (source.providesProgress) {
                 val detail = when (source) {
                     TriggerSourceType.BATTERY_CHARGING -> "При полном заряде или отключении питания"
@@ -4079,50 +4394,30 @@ private fun IslandAppearanceEditor(
             }
         }
     }
-
-    when (mode) {
-        IslandEditorMode.MEDIA -> Unit
-        IslandEditorMode.JSON, IslandEditorMode.LIVE -> IslandActionEditor(trigger, visual, onChange)
-        IslandEditorMode.FOCUS -> {
-            if (cardPage) {
-                FocusNativeCardEditor(trigger, visual, request, onChange)
-                CardColorsEditor(visual, onChange)
-                IslandActionEditor(trigger, visual, onChange)
-            } else {
-                FocusLayoutEditor(trigger, visual, request?.takeUnless { it === cardRequest }, onChange)
-                IslandIconEditor(trigger, visual, request?.takeUnless { it === cardRequest }, onChange)
-            }
-
-            HyperOsButton(onClick = onToggleAdvanced, modifier = Modifier.fillMaxWidth()) {
-                Text(if (showAdvanced) "Скрыть дополнительные настройки" else "Дополнительные настройки")
-            }
-            if (showAdvanced) FocusBehaviorEditor(trigger, visual, previewPage, onChange)
-        }
-    }
 }
 
 @Composable
 private fun FocusLayoutEditor(
     trigger: TriggerConditionConfig,
     visual: IslandVisualConfig,
-    request: IslandEditorRequest?,
-    onChange: (IslandVisualConfig) -> Unit
+    onChange: (IslandVisualConfig) -> Unit,
+    left: Boolean
 ) {
     val source = trigger.sourceType
     val timer = source == TriggerSourceType.CUSTOM_TIMER
     val zone = visual.bigRightZoneType
-    EditorSection("Раскладка острова", "Поля выбранного модуля и иконки", Icons.Default.TextFields, request) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.editorField(request, IslandEditorField.RIGHT_MODULE)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!left) {
+            Column {
                 Text("Модуль справа", style = MaterialTheme.typography.titleSmall)
-                ChoiceChips(BigIslandRightZoneType.entries.filter {
+                IslandModuleCarousel(BigIslandRightZoneType.entries.filter {
                     when (it) {
                         BigIslandRightZoneType.CIRCULAR_PROGRESS -> source.providesProgress || zone == it
                         BigIslandRightZoneType.ANIMATED_TIMER -> timer || zone == it
                         BigIslandRightZoneType.FIXED_DIGITS -> !timer || zone == it
                         else -> true
                     }
-                }, zone, BigIslandRightZoneType::label) { selected ->
+                }, zone) { selected ->
                     val leftTemplate = if (visual.usesLeftFrontTitle()) {
                         visual.bigLeftFrontTitleTemplate.ifBlank { visual.bigLeftTitleTemplate }
                     } else visual.bigLeftTitleTemplate
@@ -4143,22 +4438,19 @@ private fun FocusLayoutEditor(
             if (zone == BigIslandRightZoneType.TEXT_PAIR) {
                 TemplateBuilderField("Подпись перед значением", visual.smallIslandLabelTemplate,
                     { onChange(visual.copy(smallIslandLabelTemplate = it)) },
-                    modifier = Modifier.editorField(request, IslandEditorField.RIGHT_LABEL), trigger = trigger)
+                     trigger = trigger)
                 if (!timer) TemplateBuilderField("Значение", visual.bigRightTitleTemplate,
                     { onChange(visual.copy(bigRightTitleTemplate = it, smallIslandTextTemplate = it)) },
-                    modifier = Modifier.editorField(request, IslandEditorField.RIGHT_VALUE),
                     placeholder = "Пусто — значение события", trigger = trigger)
             }
             if (zone == BigIslandRightZoneType.CIRCULAR_PROGRESS && !timer) {
                 TemplateBuilderField("Значение рядом с прогрессом", visual.smallIslandTextTemplate,
                     { onChange(visual.copy(smallIslandTextTemplate = it)) },
-                    modifier = Modifier.editorField(request, IslandEditorField.RIGHT_VALUE),
                     placeholder = "Пусто — процент", trigger = trigger)
             }
             if (zone == BigIslandRightZoneType.FIXED_DIGITS || (zone == BigIslandRightZoneType.ANIMATED_TIMER && !timer)) {
                 TemplateBuilderField("Цифры", visual.bigRightTitleTemplate,
                     { onChange(visual.copy(bigRightTitleTemplate = it)) },
-                    modifier = Modifier.editorField(request, IslandEditorField.RIGHT_VALUE),
                     placeholder = if (zone == BigIslandRightZoneType.FIXED_DIGITS) "Например, 125 или 12.5" else null,
                     trigger = trigger)
             }
@@ -4166,7 +4458,7 @@ private fun FocusLayoutEditor(
                 zone == BigIslandRightZoneType.FIXED_DIGITS) {
                 TemplateBuilderField("Дополнительная строка справа", visual.bigRightContentTemplate,
                     { onChange(visual.copy(bigRightContentTemplate = it)) },
-                    modifier = Modifier.editorField(request, IslandEditorField.RIGHT_CONTENT), trigger = trigger)
+                     trigger = trigger)
             }
             if (zone != BigIslandRightZoneType.ICON_ONLY) {
                 SettingToggle("Акцентное значение", "Окрашивать текст справа", visual.accentValueText) {
@@ -4174,18 +4466,16 @@ private fun FocusLayoutEditor(
                 }
             }
 
-            PaletteColorField("Цвет острова", visual.highlightColorHex,
-                onColorSelected = { onChange(visual.copy(highlightColorHex = it)) }, allowAuto = true)
-            Text("Левая часть", style = MaterialTheme.typography.titleSmall)
+        } else {
             val usesCompactDescription = visual.usesLeftFrontTitle()
             TemplateBuilderField("Заголовок слева",
                 if (usesCompactDescription) visual.bigLeftFrontTitleTemplate.ifBlank { visual.bigLeftTitleTemplate }
                 else visual.bigLeftTitleTemplate,
                 { onChange(visual.copy(bigLeftFrontTitleTemplate = it, bigLeftTitleTemplate = it)) },
-                modifier = Modifier.editorField(request, IslandEditorField.LEFT_TITLE), trigger = trigger)
+                trigger = trigger)
             TemplateBuilderField("Описание слева", visual.bigLeftContentTemplate,
                 { onChange(visual.copy(bigLeftContentTemplate = it)) },
-                modifier = Modifier.editorField(request, IslandEditorField.LEFT_CONTENT), trigger = trigger)
+                trigger = trigger)
             SettingToggle("Акцент слева", "Окрашивать заголовок слева", visual.bigLeftUseHighlight) {
                 onChange(visual.copy(bigLeftUseHighlight = it))
             }
@@ -4198,7 +4488,6 @@ private fun FocusLayoutEditor(
 private fun IslandIconEditor(
     trigger: TriggerConditionConfig,
     visual: IslandVisualConfig,
-    request: IslandEditorRequest?,
     onChange: (IslandVisualConfig) -> Unit
 ) {
     val source = trigger.sourceType
@@ -4217,9 +4506,7 @@ private fun IslandIconEditor(
             visual.smallIslandIconSource == IslandIconSource.NOTIFICATION_LARGE -> IslandIconSource.SENDER_AVATAR
         else -> IslandIconSource.SOURCE_APP_ICON
     }
-    EditorSection("Иконка", "Иконка капсулы, карточки и уведомления", Icons.Default.HourglassBottom,
-        request?.takeIf { it.field == IslandEditorField.ICON }) {
-        Column(Modifier.editorField(request, IslandEditorField.ICON),
+        Column(
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ChoiceGrid(iconOptions,
                 selectedIcon.takeIf { it in iconOptions } ?: iconOptions.first(),
@@ -4245,7 +4532,7 @@ private fun IslandIconEditor(
             }
             Text(
                 if (source == TriggerSourceType.NOTIFICATION) {
-                    "Аватар берётся из MessagingStyle; если его нет — иконка приложения."
+                    "Если в уведомлении нет аватара, используется иконка приложения."
                 } else {
                     "У системных событий нет приложения-источника, поэтому доступны часы или пустая зона."
                 },
@@ -4253,7 +4540,6 @@ private fun IslandIconEditor(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-    }
 }
 
 @Composable
@@ -4273,7 +4559,7 @@ private fun IslandActionEditor(
         }
     }
     val selected = visual.actionMode.takeIf { it in actions } ?: CustomActionType.NONE
-    EditorSection("Кнопки карточки", "Действия для этого источника", Icons.Default.TouchApp) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Действие", style = MaterialTheme.typography.titleSmall)
         ChoiceChips(actions, selected, CustomActionType::label) {
             onChange(visual.copy(actionMode = it))
@@ -4300,68 +4586,62 @@ private fun IslandActionEditor(
 private fun FocusNativeCardEditor(
     trigger: TriggerConditionConfig,
     visual: IslandVisualConfig,
-    request: IslandEditorRequest?,
-    onChange: (IslandVisualConfig) -> Unit
+    onChange: (IslandVisualConfig) -> Unit,
+    field: IslandEditorField? = null
 ) {
     val options = visual.nativeOptions
     val notification = trigger.sourceType == TriggerSourceType.NOTIFICATION
     val timer = trigger.sourceType == TriggerSourceType.CUSTOM_TIMER
     fun change(updated: IslandNativeOptions) = onChange(visual.copy(nativeOptions = updated))
-    val nativeRequest = request?.takeIf {
-        it.field in setOf(IslandEditorField.CARD_TITLE, IslandEditorField.CARD_CONTENT,
-            IslandEditorField.CARD_BADGE, IslandEditorField.CARD_BLOCK)
-    }
-    EditorSection("Карточка HyperOS", "Текст, вид, бейдж, фон и дополнительные блоки", Icons.Default.Palette, nativeRequest) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            TemplateBuilderField("Заголовок карточки", visual.expandedTitleTemplate,
-                { onChange(visual.copy(expandedTitleTemplate = it)) },
-                modifier = Modifier.editorField(request, IslandEditorField.CARD_TITLE), trigger = trigger)
-            TemplateBuilderField("Текст карточки", visual.expandedContentTemplate,
-                { onChange(visual.copy(expandedContentTemplate = it)) },
-                modifier = Modifier.editorField(request, IslandEditorField.CARD_CONTENT),
-                singleLine = false, trigger = trigger)
-            if (!timer) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        when (field) {
+            IslandEditorField.CARD_TITLE -> TemplateBuilderField("Заголовок карточки", visual.expandedTitleTemplate,
+                { onChange(visual.copy(expandedTitleTemplate = it)) }, trigger = trigger)
+            IslandEditorField.CARD_CONTENT -> TemplateBuilderField("Текст карточки", visual.expandedContentTemplate,
+                { onChange(visual.copy(expandedContentTemplate = it)) }, singleLine = false, trigger = trigger)
+            IslandEditorField.CARD_BADGE -> TemplateBuilderField("Бейдж", options.badgeTemplate,
+                { change(options.copy(badgeTemplate = it)) }, placeholder = "Например, LIVE", trigger = trigger)
+            IslandEditorField.CARD_BLOCK -> {
+                ChoiceChips(FocusCardAccessory.entries.filter { it != FocusCardAccessory.STAGES || trigger.sourceType.providesProgress },
+                    options.accessory, FocusCardAccessory::label) { change(options.copy(accessory = it)) }
+                when (options.accessory) {
+                    FocusCardAccessory.STANDARD -> Unit
+                    FocusCardAccessory.STAGES -> {
+                        Text("Количество этапов", style = MaterialTheme.typography.titleSmall)
+                        ChoiceChips((2..8).toList(), options.stageCount, Int::toString) { change(options.copy(stageCount = it)) }
+                        Text("Этапы показываются, если источник передаёт числовой прогресс.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    FocusCardAccessory.COMPARISON, FocusCardAccessory.CALLOUT -> {
+                        TemplateBuilderField("Первое значение", options.primaryTemplate,
+                            { change(options.copy(primaryTemplate = it)) }, trigger = trigger)
+                        TemplateBuilderField("Второе значение", options.secondaryTemplate,
+                            { change(options.copy(secondaryTemplate = it)) }, trigger = trigger)
+                    }
+                }
+            }
+            null -> {
+                if (!timer) {
                 Text("Основной блок", style = MaterialTheme.typography.titleSmall)
                 ChoiceChips(FocusCardHeader.entries.filter { it != FocusCardHeader.CHAT || notification },
                     options.header, FocusCardHeader::label) {
                     change(options.copy(header = it, animation = FocusAnimation.DEFAULT))
                 }
-            }
-            if (options.header == FocusCardHeader.STANDARD || timer) {
+                }
+                if (options.header == FocusCardHeader.STANDARD || timer) {
                 Text("Системная анимация", style = MaterialTheme.typography.titleSmall)
                 ChoiceChips(FocusAnimation.entries, options.animation, FocusAnimation::label) {
                     change(options.copy(animation = it))
                 }
-            }
-            TemplateBuilderField("Бейдж", options.badgeTemplate, { change(options.copy(badgeTemplate = it)) },
-                modifier = Modifier.editorField(nativeRequest, IslandEditorField.CARD_BADGE),
-                placeholder = "Например, LIVE", trigger = trigger)
-            if (notification) {
+                }
+                if (notification) {
                 SettingToggle("Картинка на фоне", "Использовать фото, обложку или большую иконку уведомления",
                     options.artworkBackground) { change(options.copy(artworkBackground = it)) }
-            }
-            Column(Modifier.editorField(nativeRequest, IslandEditorField.CARD_BLOCK)) {
-                Text("Дополнительный блок", style = MaterialTheme.typography.titleSmall)
-                ChoiceChips(FocusCardAccessory.entries.filter { it != FocusCardAccessory.STAGES || trigger.sourceType.providesProgress },
-                    options.accessory, FocusCardAccessory::label) { change(options.copy(accessory = it)) }
-            }
-            when (options.accessory) {
-                FocusCardAccessory.STANDARD -> Unit
-                FocusCardAccessory.STAGES -> {
-                    Text("Количество этапов", style = MaterialTheme.typography.titleSmall)
-                    ChoiceChips((2..8).toList(), options.stageCount, Int::toString) { change(options.copy(stageCount = it)) }
-                    Text("Этапы показываются, если источник передаёт числовой прогресс.",
-                        style = MaterialTheme.typography.bodySmall)
                 }
-                FocusCardAccessory.COMPARISON, FocusCardAccessory.CALLOUT -> {
-                    TemplateBuilderField("Первое значение", options.primaryTemplate,
-                        { change(options.copy(primaryTemplate = it)) }, trigger = trigger)
-                    TemplateBuilderField("Второе значение", options.secondaryTemplate,
-                        { change(options.copy(secondaryTemplate = it)) }, trigger = trigger)
-                }
+                Text("Доступность блоков зависит от версии плагина HyperOS. Проверить на устройстве можно кнопкой «Тест».",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text("Доступность блоков зависит от версии плагина HyperOS. Проверить на устройстве можно кнопкой «Тест».",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else -> Unit
         }
     }
 }
@@ -4371,21 +4651,34 @@ private fun CardColorsEditor(
     visual: IslandVisualConfig,
     onChange: (IslandVisualConfig) -> Unit
 ) {
+    var themeTarget by rememberSaveable { mutableStateOf(IslandColorThemeTarget.LIGHT) }
     EditorSection("Цвета карточки", "Акцент, текст и фон развёрнутой карточки", Icons.Default.Palette) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PaletteColorField("Акцент карточки", visual.cardAccentColorHex,
                 onColorSelected = { onChange(visual.copy(cardAccentColorHex = it)) }, allowInherit = true)
-            PaletteColorField("Заголовок · светлая тема", visual.titleColorHex,
-                { onChange(visual.copy(titleColorHex = it)) })
-            PaletteColorField("Заголовок · тёмная тема", visual.titleColorDarkHex,
-                { onChange(visual.copy(titleColorDarkHex = it)) })
-            PaletteColorField("Текст · светлая тема", visual.contentColorHex,
-                { onChange(visual.copy(contentColorHex = it)) })
-            PaletteColorField("Текст · тёмная тема", visual.contentColorDarkHex,
-                { onChange(visual.copy(contentColorDarkHex = it)) })
+            ThemeColorRow(
+                label = "Заголовок",
+                target = themeTarget,
+                onTargetChange = { themeTarget = it },
+                lightHex = visual.titleColorHex,
+                darkHex = visual.titleColorDarkHex,
+                onLight = { onChange(visual.copy(titleColorHex = it)) },
+                onDark = { onChange(visual.copy(titleColorDarkHex = it)) },
+                onBoth = { onChange(visual.copy(titleColorHex = it, titleColorDarkHex = it)) }
+            )
+            ThemeColorRow(
+                label = "Текст",
+                target = themeTarget,
+                onTargetChange = { themeTarget = it },
+                lightHex = visual.contentColorHex,
+                darkHex = visual.contentColorDarkHex,
+                onLight = { onChange(visual.copy(contentColorHex = it)) },
+                onDark = { onChange(visual.copy(contentColorDarkHex = it)) },
+                onBoth = { onChange(visual.copy(contentColorHex = it, contentColorDarkHex = it)) }
+            )
             PaletteColorField("Фон карточки", visual.backgroundColorHex,
                 { onChange(visual.copy(backgroundColorHex = it)) }, allowSystemDefault = true)
-            Text("Пустой акцент карточки использует цвет острова. Остальные цвета задаются независимо.",
+            Text("Пустой акцент карточки использует цвет острова. Светлая и тёмная темы хранят свои цвета независимо.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -4405,10 +4698,11 @@ private fun FocusBehaviorEditor(
     EditorSection(
         if (cardPage) "Поведение карточки" else "Поведение острова",
         if (cardPage) "Уведомление, шторка и Always-On Display" else "Свечение, приоритет и раскрытие",
-        Icons.Default.Tune
+        Icons.Default.Tune,
+        expandedInitially = true
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (source == TriggerSourceType.NOTIFICATION) {
+            if (!cardPage && source == TriggerSourceType.NOTIFICATION) {
                 Text("Сценарий HyperOS", style = MaterialTheme.typography.titleSmall)
                 ChoiceChips(IslandBusinessScene.entries.filter { it != IslandBusinessScene.MUSIC },
                     visual.businessScene, IslandBusinessScene::label) { onChange(visual.copy(businessScene = it)) }
@@ -4442,18 +4736,18 @@ private fun FocusBehaviorEditor(
                         visual.showProgressInIsland) { onChange(visual.copy(showProgressInIsland = it)) }
                 }
                 if (source != TriggerSourceType.CUSTOM_TIMER) {
-                    Text("Время показа острова: ${visual.islandTimeoutSeconds} сек", fontSize = 13.sp)
-                    Slider(visual.islandTimeoutSeconds.coerceIn(5, 300).toFloat(),
-                        { onChange(visual.copy(islandTimeoutSeconds = it.toInt())) }, valueRange = 5f..300f)
+                    HapticScrubber("Время показа острова", (5..300).toList(), visual.islandTimeoutSeconds,
+                        IslandVisualConfig().islandTimeoutSeconds, { "${it} ${tr("сек")}" }, tickWidth = 12.dp) {
+                        onChange(visual.copy(islandTimeoutSeconds = it))
+                    }
                 }
-                Text("Приоритет острова", style = MaterialTheme.typography.titleSmall)
                 val priorities = if (supportsIslandPropertyZero(context)) listOf(0, 1, 2) else listOf(1, 2)
-                ChoiceChips(priorities, visual.islandPriority.coerceIn(0, 2), { priority ->
-                    when (priority) {
+                HapticScrubber("Приоритет острова", priorities, visual.islandPriority, 1, { priority ->
+                    tr(when (priority) {
                         0 -> "Низкий"
                         1 -> "Обычный"
                         else -> "Высокий"
-                    }
+                    })
                 }) { onChange(visual.copy(islandPriority = it)) }
                 if (supportsIslandPropertyZero(context)) {
                     SettingToggle("Только остров", "Не дублировать событие уведомлением в шторке",
@@ -4514,218 +4808,14 @@ private fun <T> ChoiceChips(options: List<T>, selected: T, label: (T) -> String,
 }
 
 /**
- * Вкладка 3: Справочник динамических переменных и Live-инспектор сгенерированных пакетов острова.
- */
-@Composable
-fun VariablesAndLogsTab(logs: List<IslandEventLog>) {
-    val variables = listOf(
-        "{title}" to "Заголовок уведомления или системного события",
-        "{text}" to "Основной текст уведомления",
-        "{subtext}" to "Дополнительная строка уведомления (EXTRA_SUB_TEXT)",
-        "{bigtext}" to "Полный развернутый текст (EXTRA_BIG_TEXT)",
-        "{app_name}" to "Имя приложения-источника",
-        "{pkg}" to "Package Name приложения-источника",
-        "{channel}" to "ID канала уведомлений (NotificationChannel)",
-        "{progress_pct}" to "Процент прогресса с символом % (например, 75%)",
-        "{progress}" to "Текущее числовое значение прогресса",
-        "{timer}" to "Оставшееся время таймера (ММ:СС)",
-        "{regex_1}" to "Первая скобочная группа захвата из вашего Regex-выражения",
-        "{regex_2}" to "Вторая скобочная группа захвата из вашего Regex-выражения",
-        "{battery_pct}" to "Текущий уровень заряда аккумулятора (%)",
-        "{battery_temp}" to "Температура батареи в °C",
-        "{charging_status}" to "Статус зарядки («Заряжается» / «От батареи»)",
-        "{bt_device}" to "Имя подключенного/отключенного Bluetooth-устройства",
-        "{net_type}" to "Текущий тип сети (Wi-Fi, VPN, Мобильная сеть)",
-        "{ringer_mode}" to "Режим звука (Без звука, Вибрация, Обычный)",
-        "{clipboard}" to "Текст из буфера обмена",
-        "{time}" to "Время срабатывания события (ЧЧ:ММ)"
-    )
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Text(
-                "История событий",
-                style = MaterialTheme.typography.headlineSmall
-            )
-        }
-
-        item {
-            EditorSection("Справочник переменных", "Данные, доступные в конструкторе текста", Icons.Default.DataObject) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    variables.forEach { (token, desc) ->
-                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                            Text(
-                                text = token,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 12.sp
-                            )
-                            Text(text = desc, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Последние события · ${logs.size}",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        items(logs) { log ->
-            var showJson by remember(log) { mutableStateOf(false) }
-            HyperOsCard(Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
-                        "${log.timestamp} • ${log.ruleName} (${log.triggerType})",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                    Text(log.summary, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(6.dp))
-                    TextButton(onClick = { showJson = !showJson }) {
-                        Text(if (showJson) "Скрыть детали" else "Технические детали")
-                    }
-                    if (showJson) Text(log.generatedJson, fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp, maxLines = 20, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-    }
-}
-
-/**
- * Вкладка 4: Диагностика системных свойств Global HyperOS 3/4 и быстрые переходы к разрешениям.
+ * Вкладка 4: единая карточка здоровья системы, компактные разрешения и футер устройства.
  */
 @Composable
 fun SystemDiagnosticsTab(
     report: HyperOsDiagnosticReport,
     onRefresh: () -> Unit
 ) {
-    val context = LocalContext.current
-    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        onRefresh()
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Система", style = MaterialTheme.typography.headlineSmall)
-                    Text("Подключение и разрешения", style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                FilledTonalIconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Обновить диагностику") }
-            }
-        }
-        item { IslandAppSettings() }
-        item {
-            val islandRouteReady = report.canShowFocusPermission || report.canPostPromotedNotifications
-            val ready = report.isIslandFeatureSupported && islandRouteReady &&
-                report.isNotificationListenerEnabled && report.canPostNotifications
-            HyperOsCard(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-                Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (ready) Icons.Default.CheckCircle else Icons.Default.Info, null, Modifier.size(32.dp))
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(if (ready) "Всё готово" else "Проверьте разрешения", style = MaterialTheme.typography.titleMedium)
-                        Text(if (ready) "Остров может получать и показывать события" else "Настройте доступ в пунктах ниже",
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-        }
-        item {
-            HyperOsCard {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Устройство", style = MaterialTheme.typography.titleSmall)
-                    Text(report.deviceModel, style = MaterialTheme.typography.bodyMedium)
-                    Text(report.androidVersion, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (report.osVersionName.isNotBlank()) {
-                        Text(report.osVersionName, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    HorizontalDivider()
-                    StatusLine("Поддержка острова", report.isIslandFeatureSupported)
-                    StatusLine("Доступ к событиям", report.isNotificationListenerEnabled)
-                    StatusLine("Показ уведомлений", report.canPostNotifications)
-                    StatusLine("Уведомления в фокусе", report.canShowFocusPermission)
-                    if (report.liveUpdatesSupported) {
-                        StatusLine("Live Updates", report.canPostPromotedNotifications)
-                    }
-                    Text("Маршрут острова: ${report.islandRouteLabel}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        item { Text("Разрешения", style = MaterialTheme.typography.titleMedium) }
-        if (report.liveUpdatesSupported) {
-            item {
-                HyperOsCard(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
-                    Text(
-                        "Для системного чипа выберите «Live Updates» в настройках правила. " +
-                            "Для собственной раскладки выберите «Остров HyperOS».",
-                        modifier = Modifier.padding(16.dp),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-        }
-        item {
-            HyperOsCard {
-                Column {
-                    SettingsLink("Доступ к уведомлениям", "Чтение событий из выбранных приложений", Icons.Default.Notifications) {
-                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                    }
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    SettingsLink("Уведомления в фокусе", "Разрешить остров в настройках HyperOS", Icons.Default.AutoAwesome) {
-                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                    }
-                    if (report.liveUpdatesSupported) {
-                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                        SettingsLink("Live Updates", "Разрешить системный чип в строке состояния", Icons.Default.AutoAwesome) {
-                            HyperOsDiagnostics.openPromotedNotificationSettings(context)
-                        }
-                    }
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    SettingsLink("Работа в фоне", "Автозапуск и ограничения батареи", Icons.Default.BatteryChargingFull) {
-                        HyperOsDiagnostics.openXiaomiAutostartSettings(context)
-                    }
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    SettingsLink("Bluetooth", "Имена подключённых устройств", Icons.Default.Bluetooth) {
-                        bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatusLine(label: String, ready: Boolean) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.width(8.dp))
-        Icon(if (ready) Icons.Default.CheckCircle else Icons.Default.ErrorOutline, null,
-            Modifier.size(18.dp), tint = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
-        Spacer(Modifier.width(6.dp))
-        Text(if (ready) "Готово" else "Настроить", style = MaterialTheme.typography.labelMedium,
-            color = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
-    }
+    IslandSystemScreen(report, onRefresh)
 }
 
 @Composable
