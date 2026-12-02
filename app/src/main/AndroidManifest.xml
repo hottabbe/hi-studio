@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Разрешение на отправку уведомлений (Android 13+) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- HyperOS 4 / Android 17: promoted ongoing notifications (Live Updates) -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- Foreground-служба, чтобы HyperOS не замораживал перехват уведомлений -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Разрешения для триггеров Bluetooth и состояния сети -->
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Управление аудиорежимом для кастомных действий острова -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Видимость всех установленных пакетов для извлечения иконок и имен приложений -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <application
+        android:name=".IslandStudioApplication"
+        android:allowBackup="true"
+        android:icon="@drawable/ic_island_logo"
+        android:roundIcon="@drawable/ic_island_logo"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.HyperIslandStudio">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:theme="@style/Theme.HyperIslandStudio">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Сервис перехвата уведомлений и прослушивания системных триггеров -->
+        <service
+            android:name=".HyperIslandNotificationService"
+            android:label="@string/listener_service_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Foreground-служба против заморозки HyperOS -->
+        <service
+            android:name=".IslandQuickSettingsTile"
+            android:exported="true"
+            android:icon="@drawable/ic_island_notification"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".IslandKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="notification-listener-keepalive" />
+        </service>
+
+        <!-- Приемник действий кнопок из развернутого системного острова -->
+        <receiver
+            android:name=".HyperIslandActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.hyperos.islandstudio.ACTION_CUSTOM_ISLAND_CLICK" />
+            </intent-filter>
+        </receiver>
+
+    </application>
+</manifest>

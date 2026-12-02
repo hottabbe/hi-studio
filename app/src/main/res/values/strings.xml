@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HI Studio</string>
+    <string name="listener_service_name">HI Studio (слушатель острова)</string>
+    <string name="media_channel_name">Медиа-остров</string>
+    <string name="action_play">Воспроизвести</string>
+    <string name="action_pause">Пауза</string>
+    <string name="tile_enabled">Включено</string>
+    <string name="tile_disabled">Выключено</string>
+</resources>
