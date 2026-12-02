@@ -1,5 +1,7 @@
 package com.hyperos.islandstudio
 
+import com.hyperos.islandstudio.Text
+
 import android.app.StatusBarManager
 import android.content.ComponentName
 import android.graphics.drawable.Icon
@@ -16,10 +18,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -38,6 +40,7 @@ internal fun IslandAppSettings() {
     val settings by IslandPreferences.settings.collectAsState()
     val scope = rememberCoroutineScope()
     var pendingImport by remember { mutableStateOf<IslandRuleRepository.Backup?>(null) }
+    var languageDialog by remember { mutableStateOf(false) }
     fun message(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -71,7 +74,7 @@ internal fun IslandAppSettings() {
                     }
                 }.getOrNull()
             }
-            if (pendingImport == null) message("Не удалось прочитать файл настроек HI Studio")
+            if (pendingImport == null) message(tr("Не удалось прочитать файл настроек HI Studio"))
         }
     }
     val exportLog = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -86,6 +89,25 @@ internal fun IslandAppSettings() {
         }
     }
 
+    if (languageDialog) {
+        val current = appLanguage(context)
+        HyperOsDialog(
+            onDismissRequest = { languageDialog = false },
+            title = { Text("Язык приложения") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AppLanguage.entries.forEach { language ->
+                        HyperOsChoice(language == current, {
+                            languageDialog = false
+                            applyAppLanguage(context, language)
+                        }, label = { Text(language.label) }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { languageDialog = false }) { Text("Отмена") } }
+        )
+    }
+
     pendingImport?.let { backup ->
         HyperOsDialog(
             onDismissRequest = { pendingImport = null },
@@ -94,7 +116,7 @@ internal fun IslandAppSettings() {
             confirmButton = { TextButton(onClick = {
                 IslandRuleRepository.restoreBackup(context, backup)
                 pendingImport = null
-                message("Настройки импортированы")
+                message(tr("Настройки импортированы"))
             }) { Text("Заменить") } },
             dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("Отмена") } }
         )
@@ -107,6 +129,10 @@ internal fun IslandAppSettings() {
                 Text(if (settings.enabled) "HI Studio включён" else "HI Studio выключен",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+            SettingsLink("Язык приложения", appLanguage(context).label, Icons.Default.Language) {
+                languageDialog = true
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 SettingsLink("Добавить плитку", "Включение и выключение в Центре управления", Icons.Default.GridView) {
                     runCatching {
@@ -117,10 +143,10 @@ internal fun IslandAppSettings() {
                         ) { result ->
                             if (result != StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED &&
                                 result != StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) {
-                                message("Плитку можно добавить через редактирование Центра управления")
+                                message(tr("Плитку можно добавить через редактирование Центра управления"))
                             }
                         }
-                    }.onFailure { message("Откройте редактирование плиток в Центре управления") }
+                    }.onFailure { message(tr("Откройте редактирование плиток в Центре управления")) }
                 }
             } else Text("Добавьте плитку HI Studio через редактирование Центра управления",
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),

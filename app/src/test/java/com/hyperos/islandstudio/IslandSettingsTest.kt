@@ -34,7 +34,7 @@ class IslandSettingsTest {
             matchPriority = 9, stopAfterMatch = true, quietIntervalSeconds = 15,
             visual = IslandVisualConfig(hideOnLockscreen = true, bigRightTitleTemplate = "Код {regex_1}",
                 nativeOptions = IslandNativeOptions(header = FocusCardHeader.CHAT, badgeTemplate = "Вход"))
-        )), IslandSettings(enabled = false, fileLogging = true))
+        )), IslandSettings(enabled = false, fileLogging = true, language = AppLanguage.ENGLISH))
         assertEquals(backup, IslandRuleRepository.parseBackup(IslandRuleRepository.encodeBackup(backup)))
         assertThrows(IllegalArgumentException::class.java) {
             IslandRuleRepository.parseBackup(IslandRuleRepository.encodeBackup(backup.copy(rules = backup.rules + backup.rules)))

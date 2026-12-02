@@ -1,5 +1,7 @@
 package com.hyperos.islandstudio
 
+import com.hyperos.islandstudio.Text
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
@@ -851,10 +853,10 @@ object HyperIslandPayloadBuilder {
         if (existing == null) {
             val channel = NotificationChannel(
                 ISLAND_CHANNEL_ID,
-                "HI Studio (системный остров)",
+                tr("HI Studio (системный остров)"),
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Канал вывода кастомных уведомлений в системный Hyper Island"
+                description = tr("Канал вывода кастомных уведомлений в системный Hyper Island")
                 enableVibration(false)
                 setSound(null, null)
             }
@@ -1771,7 +1773,8 @@ object IslandRuleRepository {
     internal fun encodeBackup(backup: Backup): String =
         JSONObject().put("format", "HyperIslandStudio").put("version", 1)
             .put("settings", JSONObject().put("enabled", backup.settings.enabled)
-                .put("fileLogging", backup.settings.fileLogging))
+                .put("fileLogging", backup.settings.fileLogging)
+                .put("language", backup.settings.language.persisted))
             .put("rules", serializeRules(backup.rules)).toString(2)
 
     internal fun parseBackup(raw: String): Backup {
@@ -1780,7 +1783,10 @@ object IslandRuleRepository {
         val settings = json.getJSONObject("settings")
         val rules = deserializeRules(json.getJSONArray("rules"), legacy = false)
         require(rules.all { it.id.isNotBlank() } && rules.map { it.id }.toSet().size == rules.size)
-        return Backup(rules, IslandSettings(settings.getBoolean("enabled"), settings.getBoolean("fileLogging")))
+        val language = AppLanguage.entries.firstOrNull {
+            it.persisted == settings.optString("language", AppLanguage.SYSTEM.persisted)
+        } ?: AppLanguage.SYSTEM
+        return Backup(rules, IslandSettings(settings.getBoolean("enabled"), settings.getBoolean("fileLogging"), language))
     }
 
     internal fun restoreBackup(context: Context, backup: Backup) {
@@ -1792,6 +1798,7 @@ object IslandRuleRepository {
         IslandLifecycle.dismissAll(context)
         _rules.value = backup.rules
         IslandPreferences.change(context, backup.settings, persist = false)
+        refreshActiveLocale(context)
         IslandFileLog.record(context, "settings_imported")
     }
 
@@ -2218,9 +2225,9 @@ class HyperIslandNotificationService : NotificationListenerService() {
                         context = context,
                         event = TriggerEventContext(
                             sourceType = TriggerSourceType.BATTERY_CHARGING,
-                            appName = "Батарея",
-                            title = if (isCharging) "Зарядка" else "Зарядка отключена",
-                            text = "Заряд $pct% • ${tempTenths / 10f}°C",
+                            appName = tr("Батарея"),
+                            title = if (isCharging) tr("Зарядка") else tr("Зарядка отключена"),
+                            text = "${tr("Заряд")} $pct% • ${tempTenths / 10f}°C",
                             batteryLevel = pct,
                             batteryTempCelsius = tempTenths / 10f,
                             isCharging = isCharging,
@@ -2239,7 +2246,7 @@ class HyperIslandNotificationService : NotificationListenerService() {
                         @Suppress("DEPRECATION")
                         intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
                     }
-                    val devName = runCatching { device?.name }.getOrNull() ?: "Bluetooth-устройство"
+                    val devName = runCatching { device?.name }.getOrNull() ?: tr("Bluetooth-устройство")
                     val connected = intent.action == BluetoothDevice.ACTION_ACL_CONNECTED
 
                     TriggerEngine.processEvent(
@@ -2248,7 +2255,7 @@ class HyperIslandNotificationService : NotificationListenerService() {
                             sourceType = TriggerSourceType.BLUETOOTH_EVENT,
                             appName = "Bluetooth",
                             title = devName,
-                            text = if (connected) "Подключено" else "Отключено",
+                            text = if (connected) tr("Подключено") else tr("Отключено"),
                             bluetoothDeviceName = devName
                         )
                     )
@@ -2258,20 +2265,20 @@ class HyperIslandNotificationService : NotificationListenerService() {
                 Intent.ACTION_HEADSET_PLUG -> {
                     val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                     val modeLabel = when (am.ringerMode) {
-                        AudioManager.RINGER_MODE_SILENT -> "Без звука"
-                        AudioManager.RINGER_MODE_VIBRATE -> "Вибрация"
-                        else -> "Обычный режим"
+                        AudioManager.RINGER_MODE_SILENT -> tr("Без звука")
+                        AudioManager.RINGER_MODE_VIBRATE -> tr("Вибрация")
+                        else -> tr("Обычный режим")
                     }
                     val isHeadset = intent.action == Intent.ACTION_HEADSET_PLUG
                     val eventText = if (isHeadset) {
-                        if (intent.getIntExtra("state", 0) == 1) "Гарнитура подключена" else "Гарнитура отключена"
+                        if (intent.getIntExtra("state", 0) == 1) tr("Гарнитура подключена") else tr("Гарнитура отключена")
                     } else modeLabel
                     TriggerEngine.processEvent(
                         context = context,
                         event = TriggerEventContext(
                             sourceType = TriggerSourceType.AUDIO_RINGER_HEADSET,
-                            appName = "Звук",
-                            title = if (isHeadset) "Гарнитура" else "Режим звука",
+                            appName = tr("Звук"),
+                            title = if (isHeadset) tr("Гарнитура") else tr("Режим звука"),
                             text = eventText,
                             ringerMode = modeLabel
                         )
@@ -2283,8 +2290,8 @@ class HyperIslandNotificationService : NotificationListenerService() {
                         context = context,
                         event = TriggerEventContext(
                             sourceType = TriggerSourceType.SCREEN_UNLOCK,
-                            title = "Устройство разблокировано",
-                            text = "Добро пожаловать в ${HyperOsDiagnostics.osVersionName()}"
+                            title = tr("Устройство разблокировано"),
+                            text = "${tr("Добро пожаловать в")} ${HyperOsDiagnostics.osVersionName()}"
                         )
                     )
                 }
@@ -2453,24 +2460,24 @@ class HyperIslandNotificationService : NotificationListenerService() {
                 if (lastLabel == label) return
                 lastLabel = label
                 TriggerEngine.processEvent(applicationContext, TriggerEventContext(
-                    sourceType = TriggerSourceType.NETWORK_CONNECTIVITY, appName = "Сеть",
-                    title = "Статус сети", text = label, networkType = label
+                    sourceType = TriggerSourceType.NETWORK_CONNECTIVITY, appName = tr("Сеть"),
+                    title = tr("Статус сети"), text = label, networkType = label
                 ))
             }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 currentNetwork = network
                 val netLabel = when {
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN активен"
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi подключен"
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Мобильная сеть"
-                    else -> "Сеть активна"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> tr("VPN активен")
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> tr("Wi-Fi подключен")
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> tr("Мобильная сеть")
+                    else -> tr("Сеть активна")
                 }
                 publish(netLabel)
             }
             override fun onLost(network: Network) {
                 if (currentNetwork == network) {
                     currentNetwork = null
-                    publish("Нет подключения")
+                    publish(tr("Нет подключения"))
                 }
             }
         }
@@ -2490,8 +2497,8 @@ class HyperIslandNotificationService : NotificationListenerService() {
                     context = applicationContext,
                     event = TriggerEventContext(
                         sourceType = TriggerSourceType.CLIPBOARD_MATCH,
-                        appName = "Буфер обмена",
-                        title = "Буфер обмена",
+                        appName = tr("Буфер обмена"),
+                        title = tr("Буфер обмена"),
                         text = clipText.take(80),
                         clipboardText = clipText
                     )
@@ -2563,7 +2570,7 @@ class HyperIslandActionReceiver : BroadcastReceiver() {
                 val clipValue = intent.getStringExtra(HyperIslandPayloadBuilder.EXTRA_CLIPBOARD_TEXT) ?: ""
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("HyperIsland", clipValue))
-                Toast.makeText(context, "Скопировано: $clipValue", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, tr("Скопировано: $clipValue"), Toast.LENGTH_SHORT).show()
                 if (notifId != 0) nm.cancel(notifId)
             }
             CustomActionType.OPEN_SOURCE_APP -> {
@@ -2583,8 +2590,8 @@ class HyperIslandActionReceiver : BroadcastReceiver() {
                     am.ringerMode = AudioManager.RINGER_MODE_VIBRATE
                     am.ringerMode == AudioManager.RINGER_MODE_VIBRATE
                 }.getOrDefault(false)
-                Toast.makeText(context, if (changed) "Включен режим вибрации" else
-                    "Система запретила изменение режима звука", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, tr(if (changed) "Включен режим вибрации" else
+                    "Система запретила изменение режима звука"), Toast.LENGTH_LONG).show()
             }
             else -> {}
         }
@@ -2597,7 +2604,7 @@ class HyperIslandActionReceiver : BroadcastReceiver() {
 
 /** Остров не показывается поверх собственного приложения: после «Тест» сворачиваем его. */
 private fun minimizeForIslandTest(context: Context) {
-    Toast.makeText(context, "Сворачиваю приложение — остров появится на экране", Toast.LENGTH_SHORT).show()
+    Toast.makeText(context, tr("Сворачиваю приложение — остров появится на экране"), Toast.LENGTH_SHORT).show()
     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
         var current: Context? = context
         while (current is android.content.ContextWrapper) {
@@ -2614,12 +2621,13 @@ private const val TEST_ISLAND_NOTIFICATION_ID = 99999
 private const val TEST_TIMER_NOTIFICATION_ID = 99998
 
 class MainActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) = super.attachBaseContext(LocalizedContext(newBase))
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (!granted) {
-            Toast.makeText(this, "Без разрешения POST_NOTIFICATIONS остров не будет показан", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, tr("Без разрешения POST_NOTIFICATIONS остров не будет показан"), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -2697,7 +2705,7 @@ fun HyperIslandStudioScreen() {
                             // Отправка тестового острова с текущим первым правилом
                             val sampleRule = editingRule ?: rules.firstOrNull() ?: IslandAutomationRule()
                             if (sampleRule.visual.isMediaIsland) {
-                                Toast.makeText(context, "Для проверки запустите плеер, выбранный в правиле", Toast.LENGTH_LONG).show()
+                                Toast.makeText(context, tr("Для проверки запустите плеер, выбранный в правиле"), Toast.LENGTH_LONG).show()
                                 return@IconButton
                             }
                             if (sampleRule.trigger.sourceType == TriggerSourceType.CUSTOM_TIMER) {
@@ -2715,7 +2723,7 @@ fun HyperIslandStudioScreen() {
                                 ctx = sampleCtx
                              )
                              if (json == null) {
-                                 Toast.makeText(context, "Не удалось отправить: подробности во вкладке логов", Toast.LENGTH_LONG).show()
+                                 Toast.makeText(context, tr("Не удалось отправить: подробности во вкладке логов"), Toast.LENGTH_LONG).show()
                                  return@IconButton
                              }
                             val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
@@ -2764,7 +2772,7 @@ fun HyperIslandStudioScreen() {
                     onDelete = { id -> IslandRuleRepository.deleteRule(context, id) },
                     onStartCustomTimer = { seconds, rule ->
                         if (settings.enabled) startIslandCountdownTimer(context, seconds, rule)
-                        else Toast.makeText(context, "HI Studio выключен", Toast.LENGTH_SHORT).show()
+                        else Toast.makeText(context, tr("HI Studio выключен"), Toast.LENGTH_SHORT).show()
                     }
                 )
 

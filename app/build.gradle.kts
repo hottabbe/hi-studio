@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val releaseKeystore = System.getenv("HI_STUDIO_KEYSTORE")
+
 android {
     namespace = "com.hyperos.islandstudio"
     compileSdk = 37
@@ -12,16 +14,28 @@ android {
         applicationId = "com.hyperos.islandstudio"
         minSdk = 31
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.2.8"
+        versionCode = 12
+        versionName = "1.2.9"
 
         vectorDrawables {
             useSupportLibrary = true
         }
     }
 
+    signingConfigs {
+        if (!releaseKeystore.isNullOrBlank()) create("hiStudio") {
+            storeFile = file(releaseKeystore)
+            storePassword = System.getenv("HI_STUDIO_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("HI_STUDIO_KEY_ALIAS") ?: "hi-studio"
+            keyPassword = System.getenv("HI_STUDIO_KEY_PASSWORD") ?: System.getenv("HI_STUDIO_KEYSTORE_PASSWORD")
+            enableV1Signing = false
+            enableV2Signing = true
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("hiStudio")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -32,7 +46,7 @@ android {
         create("compact") {
             // Same optimizations as release; debug key allows updating local builds.
             initWith(getByName("release"))
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("hiStudio") ?: signingConfigs.getByName("debug")
             matchingFallbacks += "release"
         }
     }

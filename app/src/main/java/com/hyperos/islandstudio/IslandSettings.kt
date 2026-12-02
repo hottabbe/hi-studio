@@ -12,7 +12,11 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
 
-internal data class IslandSettings(val enabled: Boolean = true, val fileLogging: Boolean = false)
+internal data class IslandSettings(
+    val enabled: Boolean = true,
+    val fileLogging: Boolean = false,
+    val language: AppLanguage = AppLanguage.SYSTEM
+)
 
 internal object IslandPreferences {
     private val state = MutableStateFlow(IslandSettings())
@@ -20,11 +24,17 @@ internal object IslandPreferences {
 
     fun init(context: Context) {
         val prefs = context.getSharedPreferences(ISLAND_PREFS_NAME, Context.MODE_PRIVATE)
-        state.value = IslandSettings(prefs.getBoolean("enabled", true), prefs.getBoolean("fileLogging", false))
+        val language = AppLanguage.entries.firstOrNull {
+            it.persisted == prefs.getString("app_language", AppLanguage.SYSTEM.persisted)
+        } ?: AppLanguage.SYSTEM
+        state.value = IslandSettings(
+            prefs.getBoolean("enabled", true), prefs.getBoolean("fileLogging", false), language
+        )
     }
 
     fun write(editor: SharedPreferences.Editor, updated: IslandSettings) = editor
         .putBoolean("enabled", updated.enabled).putBoolean("fileLogging", updated.fileLogging)
+        .putString("app_language", updated.language.persisted)
 
     fun change(context: Context, updated: IslandSettings, persist: Boolean = true) {
         val previous = state.value
@@ -32,6 +42,7 @@ internal object IslandPreferences {
         if (previous.fileLogging && !updated.fileLogging) IslandFileLog.record(context, "file_logging_disabled")
         if (persist) write(context.getSharedPreferences(ISLAND_PREFS_NAME, Context.MODE_PRIVATE).edit(), updated).apply()
         state.value = updated
+        if (previous.language != updated.language) refreshActiveLocale(context)
         if (previous.enabled != updated.enabled) {
             if (updated.enabled) IslandKeepAliveService.start(context)
             else {
@@ -46,8 +57,11 @@ internal object IslandPreferences {
 }
 
 class IslandStudioApplication : Application() {
+    override fun attachBaseContext(base: Context) = super.attachBaseContext(LocalizedContext(base))
+
     override fun onCreate() {
         super.onCreate()
+        refreshActiveLocale(this)
         IslandPreferences.init(this)
         IslandRuleRepository.init(this)
         IslandPrivacy.register(this)

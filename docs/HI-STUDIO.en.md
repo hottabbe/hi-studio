@@ -1,0 +1,100 @@
+# HI Studio guide
+
+[Home](../README.en.md) · [API reference](HYPER-ISLAND-API.en.md) · [Русский](HI-STUDIO.md)
+
+## Permissions and compatibility
+
+In the **System** tab, check that HI Studio has notification access and permission to post notifications. Android 13 and later request posting permission separately. Bluetooth requires the Nearby devices permission on recent Android versions. Check the HyperOS settings for Focus and Live Updates separately. A device that can show ordinary notifications may still lack island support.
+
+### Interface language
+
+Choose Russian, English, or the system language in **System → App language**. The choice applies to the whole interface immediately and survives a restart. Rule names, templates, and filters stay exactly as you entered them: they are user data, not interface labels. After changing the language, recheck any preset wording you rely on.
+
+If notifications are delayed, check HyperOS background restrictions and the notification listener status in the **System** tab. Turning HI Studio off with its Control Center tile stops event processing and dismisses any islands it posted. On Android 13 and later you can add the tile from the app; you can also add it manually by editing Control Center.
+
+## Rules
+
+A rule has an event source, filters, a priority, and appearance settings. For notifications you can filter by app, channel, keyword, regular expression, or progress. Android restricts clipboard access in the background, so this source is easier to test with HI Studio open.
+
+| Source | Example |
+|---|---|
+| Notifications | Sign-in code, delivery, download, message |
+| Battery and charging | Connecting to power and showing the current percentage |
+| Bluetooth | Connecting and disconnecting devices |
+| Network | Wi-Fi, mobile data, VPN, loss of connectivity |
+| Sound and headset | Changing the sound mode or connecting a headset |
+| Clipboard | Text that matches a regular expression |
+| Unlock | Card shown when the device is unlocked |
+| Timer | Countdown with pause, resume, and completion |
+
+Rules with higher priority are evaluated first. **Stop running other rules** stops processing the event after a successful post. The repeat interval still allows content to update, but suppresses another pop-up within the specified interval. Charging updates reuse the same notification ID.
+
+### Appearance and preview
+
+| Mode | When to use it |
+|---|---|
+| **HyperOS island** | Customizable capsule areas, card, colors, actions, and system modules |
+| **Media island** | A real player with an active `MediaSession` is the source. The player and system provide the controls |
+| **Live Updates** | A system chip and card when notification promotion is allowed. Falls back to Focus if unsupported |
+| **Custom JSON** | A manually written Focus template for experimenting with the format in the [API reference](HYPER-ISLAND-API.en.md) |
+
+Select **Configure** to open the editor. The pinned preview shows the large and small islands and the card with sample data. Tapping an editable element expands and focuses its setting. Adding or removing blocks changes the template string that the app also uses to post notifications. **Test** posts a real sample notification; the media mode requires a running player. Use **Test** to check how complex system modules render, since the firmware decides their appearance.
+
+Select **Start** to start the timer. A test run uses its own ID and does not reset an active countdown. The timer runs in the app process and is not restored after the process is stopped or the device restarts.
+
+Use **HyperOS card** to configure the main block, badge, background, and additional modules. Use **Card buttons** to configure the action and available button parameters. The image and avatar depend on the data supplied by the source. Live Updates has separate settings for the chip and text.
+
+### Variables and regular expressions
+
+| Data | Variables |
+|---|---|
+| Notification | `{title}`, `{text}`, `{subtext}`, `{bigtext}`, `{app_name}`, `{pkg}`, `{channel}` |
+| Captured values | `{regex_1}`, `{regex_2}`, … |
+| Progress | `{progress}`, `{progress_max}`, `{progress_pct}` |
+| Charging | `{battery_pct}`, `{battery_temp}`, `{charging_status}` |
+| System data | `{bt_device}`, `{net_type}`, `{ringer_mode}`, `{clipboard}`, `{timer}`, `{time}` |
+
+Example: use the expression `(?:код|code)\D{0,30}(\d{4,8})` and the template `Code: {regex_1}`. Only nonempty captured values are numbered, so an empty alternative does not shift the index. For notifications, the search can run against the title and body together, with line breaks replaced by spaces, or against individual lines. To require a match, enable the corresponding rule filter. Substitution runs once: event text containing a literal `{time}` does not trigger a second substitution.
+
+## Privacy, logs, and backups
+
+- **Hide notification on the lock screen** is a per-rule setting. A protected island replaces a code or other value with `******` and omits actions and sensitive visual elements from the masked card. This protects the notification HI Studio posts; the source notification has separate visibility settings.
+- **Logs** shows the current notification inspector. Review diagnostic exports before sharing them. The inspector hides detailed content and JSON for protected rules.
+- **Keep logs** is a separate switch in the **System** tab. The JSONL log file contains the time, event type, and, where applicable, the source and rule ID. It does not record notification bodies or codes. The file rotates at about 2 MiB and retains one previous segment. Export saves both segments if present.
+- **Export / Import settings** uses a single JSON file with the rule array and global switches. Import requires confirmation and replaces the rule set. Keep backups private: templates and filters may contain data you entered manually. The `HyperIslandStudio` format marker and schema version `1` are retained so older backups can still be read.
+
+## If the island does not appear
+
+1. In the **System** tab, check the global switch or tile, permissions, and island type.
+2. Select **Test**, then check a real event. If the test succeeds, check whether the rule is enabled, its filters and priority, and the **Logs** tab.
+3. For Focus, check Xiaomi's Focus notification setting. For media, check for an active session. For Live Updates, check permission to post promoted notifications and firmware support.
+4. If one module fails, check whether the basic card works and check the `miui.systemui.plugin` version. Some firmware versions ignore unknown fields.
+
+## Building and project layout
+
+You need JDK 17 or later (the project also builds on JDK 21), Android SDK Platform 37, and Build Tools 37.0.0. Set `ANDROID_HOME` or configure `sdk.dir` locally. The repository includes the Gradle Wrapper.
+
+```bash
+./gradlew :app:assembleCompact :app:lintCompact
+./gradlew :app:testDebugUnitTest --tests '*IslandPayloadTest' --tests '*ClockProtocolTest'
+./gradlew :app:assembleRelease
+```
+
+`compact` is an optimized build for manual installation. When `HI_STUDIO_KEYSTORE`, `HI_STUDIO_KEYSTORE_PASSWORD`, `HI_STUDIO_KEY_ALIAS`, and `HI_STUDIO_KEY_PASSWORD` are set, it is signed with the release key; otherwise it uses the debug key. `release` uses the same key when those variables are present and stays unsigned without them. `debug` is for development and is substantially larger. The `compact` and `release` builds use R8, shrink unused resources, and compress DEX files and native libraries.
+
+### Building, signing, and publishing
+
+GitHub Actions publishes an APK for every `v*` tag (see `.github/workflows/release.yml`): it checks that the tag matches `versionName`, runs `:app:assembleRelease :app:lintRelease`, and attaches the signed `HI-Studio.apk` to the release. The stable link `releases/latest/download/HI-Studio.apk` always points to the latest version.
+
+CI requires these repository secrets:
+
+| Secret | Value |
+|---|---|
+| `HI_STUDIO_KEYSTORE_B64` | The JKS file in base64 without line breaks |
+| `HI_STUDIO_KEYSTORE_PASSWORD` | Keystore password |
+| `HI_STUDIO_KEY_ALIAS` | Key alias, normally `hi-studio` |
+| `HI_STUDIO_KEY_PASSWORD` | Key password |
+
+Create the key once and keep it outside the repository. Losing it means future APKs cannot update an installed copy without uninstalling it. For a local fallback use `scripts/release-local.sh`; it reads `~/.config/hi-studio/keystore.properties` and publishes through `gh`. Before tagging, increment `versionCode` and `versionName` in `app/build.gradle.kts`, update the README and docs, then create the `vX.Y.Z` tag.
+
+`app/src/main` contains the Android manifest, resources, and Kotlin/Compose code. `HyperIslandStudio.kt` brings together the main models, event processing, Focus posting, storage, and the editor. `IslandEventSupport.kt` builds a display model from an event, and `TemplateBlocks.kt` handles template blocks. `IslandRuntime.kt` manages the lifecycle and timer; `IslandPrivacy.kt` handles masking; `IslandSettings.kt` and `IslandSettingsUi.kt` handle global settings, the tile, and logs. `IslandNativeModules.kt`, `IslandMedia.kt`, and `LiveUpdates.kt` handle firmware integrations.

@@ -1,5 +1,7 @@
 package com.hyperos.islandstudio
 
+import com.hyperos.islandstudio.Text
+
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border

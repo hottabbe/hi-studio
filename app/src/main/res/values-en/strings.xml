@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HI Studio</string>
+    <string name="listener_service_name">HI Studio (island listener)</string>
+    <string name="media_channel_name">Media island</string>
+    <string name="action_play">Play</string>
+    <string name="action_pause">Pause</string>
+    <string name="tile_enabled">On</string>
+    <string name="tile_disabled">Off</string>
+</resources>
