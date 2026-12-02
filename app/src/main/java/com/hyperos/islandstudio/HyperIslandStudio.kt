@@ -3075,7 +3075,7 @@ private fun LiveIslandPreviewCard(
             }
 
             CompositionLocalProvider(LocalStageSlots provides (showSlots to activeSlot)) {
-            AnimatedContent(page, modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center,
+            AnimatedContent(page, contentAlignment = Alignment.Center,
                 transitionSpec = {
                     (fadeIn(tween(160)) togetherWith fadeOut(tween(100))).using(
                         SizeTransform(clip = false) { _, _ ->
