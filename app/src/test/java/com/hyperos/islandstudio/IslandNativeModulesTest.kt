@@ -50,3 +50,28 @@ class IslandNativeModulesTest {
         assertTrue(action.getBoolean("clickWithCollapse"))
     }
 }
+
+class CardAccentIndependenceTest {
+    @Test fun cardAccentDoesNotChangeIslandHighlight() {
+        val visual = IslandVisualConfig(
+            highlightColorHex = "#FF0000",
+            cardAccentColorHex = "#00FF00",
+            nativeOptions = IslandNativeOptions(badgeTemplate = "LIVE")
+        )
+        val event = TriggerEventContext(TriggerSourceType.NOTIFICATION, title = "Order", text = "On the way")
+        val json = JSONObject(HyperIslandPayloadBuilder.buildParamV2Json(
+            visual, event, listOf("miui.focus.action_1"), mapOf("miui.focus.action_1" to "Open")
+        )).getJSONObject("param_v2")
+        assertEquals("#FF0000", json.getJSONObject("param_island").getString("highlightColor"))
+        assertEquals("#00FF00", json.getJSONObject("baseInfo").getString("colorSpecialBg"))
+        assertTrue(json.getJSONArray("actions").getJSONObject(0).getString("actionBgColor").endsWith("00FF00"))
+    }
+
+    @Test fun blankCardAccentInheritsIslandColor() {
+        val visual = IslandVisualConfig(highlightColorHex = "#123456", nativeOptions = IslandNativeOptions(badgeTemplate = "2FA"))
+        val event = TriggerEventContext(TriggerSourceType.NOTIFICATION, title = "Order")
+        val json = JSONObject(HyperIslandPayloadBuilder.buildParamV2Json(visual, event, emptyList()))
+            .getJSONObject("param_v2")
+        assertEquals("#123456", json.getJSONObject("baseInfo").getString("colorSpecialBg"))
+    }
+}

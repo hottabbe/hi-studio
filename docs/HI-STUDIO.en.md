@@ -38,11 +38,11 @@ Rules with higher priority are evaluated first. **Stop running other rules** sto
 | **Live Updates** | A system chip and card when notification promotion is allowed. Falls back to Focus if unsupported |
 | **Custom JSON** | A manually written Focus template for experimenting with the format in the [API reference](HYPER-ISLAND-API.en.md) |
 
-Select **Configure** to open the editor. The pinned preview shows the large and small islands and the card with sample data. Tapping an editable element expands and focuses its setting. Adding or removing blocks changes the template string that the app also uses to post notifications. **Test** posts a real sample notification; the media mode requires a running player. Use **Test** to check how complex system modules render, since the firmware decides their appearance.
+Select **Configure** to open the editor. The **Large**, **Small**, and **Card** preview tabs also filter the appearance settings: island tabs show layout and icon settings, while the card tab shows its text, colors, and buttons. The pinned preview shows the large and small islands and the card with sample data. Tapping an editable element expands and focuses its setting. Adding or removing blocks changes the template string that the app also uses to post notifications. **Test** posts a real sample notification; the media mode requires a running player. Use **Test** to check how complex system modules render, since the firmware decides their appearance.
 
 Select **Start** to start the timer. A test run uses its own ID and does not reset an active countdown. The timer runs in the app process and is not restored after the process is stopped or the device restarts.
 
-Use **HyperOS card** to configure the main block, badge, background, and additional modules. Use **Card buttons** to configure the action and available button parameters. The image and avatar depend on the data supplied by the source. Live Updates has separate settings for the chip and text.
+Use **HyperOS card** to configure the main block, badge, background, and additional modules. Use **Card buttons** to configure the action and available button parameters. The card accent can be set independently from the island accent: a blank value follows the island, while an explicit card color never changes the capsule. The image and avatar depend on the data supplied by the source. Live Updates has separate settings for the chip and text.
 
 ### Variables and regular expressions
 

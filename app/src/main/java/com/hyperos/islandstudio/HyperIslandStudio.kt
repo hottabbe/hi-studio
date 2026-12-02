@@ -275,7 +275,8 @@ data class IslandVisualConfig(
     val islandPriority: Int = 1,
     val notificationTimeoutMinutes: Int = 60,  // Время жизни уведомления (мин)
     val hideOnLockscreen: Boolean = false,
-    val highlightColorHex: String = "#006EFF", // Акцентный цвет текста и прогресса
+    val highlightColorHex: String = "#006EFF", // Акцент острова (капсула и прогресс)
+    val cardAccentColorHex: String = "",        // Пусто = как на острове; можно задать отдельно
 
     // Цвета развёрнутой карточки. HyperOS выбирает тёмный вариант, когда устройство
     // в тёмной теме (ModuleViewHolder: isDark -> titleColorDark), поэтому задаём обе пары.
@@ -884,6 +885,9 @@ object HyperIslandPayloadBuilder {
         val compactValue = show.compactValue
         val rightValue = show.rightValue
         val accent = validAccentColor(visual.highlightColorHex)
+        val cardAccent = validAccentColor(
+            visual.cardAccentColorHex.takeIf { it.isNotBlank() } ?: visual.highlightColorHex
+        )
         val expandedTitle = text.cardTitle
         val expandedContent = text.cardContent
         val hintTitle = TemplateVariableEngine.render(visual.hintBadgeTitleTemplate, ctx)
@@ -1138,8 +1142,8 @@ object HyperIslandPayloadBuilder {
                 put("animTextInfo", JSONObject().apply {
                     put("timerInfo", nativeTimer)
                     put("content", expandedTitle)
-                    put("colorTitle", if (visual.accentValueText) accent else titleLight)
-                    put("colorTitleDark", if (visual.accentValueText) accent else titleDark)
+                    put("colorTitle", if (visual.accentValueText) cardAccent else titleLight)
+                    put("colorTitleDark", if (visual.accentValueText) cardAccent else titleDark)
                     put("colorContent", contentLight)
                     put("colorContentDark", contentDark)
                     if (visual.animatedHourglass) put("animIconInfo", JSONObject().apply {
@@ -1172,8 +1176,8 @@ object HyperIslandPayloadBuilder {
             if (visual.showProgressInIsland && hasProgress && ctx.sourceType != TriggerSourceType.CUSTOM_TIMER) {
                 put("progressInfo", JSONObject().apply {
                     put("progress", progressPercent)
-                    put("colorProgress", accent)
-                    put("colorProgressEnd", accent)
+                    put("colorProgress", cardAccent)
+                    put("colorProgressEnd", cardAccent)
                 })
             }
 
@@ -1203,7 +1207,7 @@ object HyperIslandPayloadBuilder {
                         if (style == FocusButtonStyle.TEXT) {
                             actionTitles[key]?.let { put("actionTitle", android.text.TextUtils.htmlEncode(it)) }
                         }
-                        val rgb = accent.removePrefix("#").takeLast(6)
+                        val rgb = cardAccent.removePrefix("#").takeLast(6)
                         put("actionBgColor", (if (style == FocusButtonStyle.ACCENT) "#4D" else "#1A") + rgb)
                         put("actionBgColorDark", (if (style == FocusButtonStyle.ACCENT) "#66" else "#33") + rgb)
                         if (visual.nativeOptions.collapseOnAction) put("clickWithCollapse", true)
@@ -1212,7 +1216,7 @@ object HyperIslandPayloadBuilder {
                             put("type", 1)
                             put("progressInfo", JSONObject().apply {
                                 put("progress", (100 - progressPercent).coerceIn(0, 100))
-                                put("colorProgress", accent); put("colorProgressDark", accent)
+                                put("colorProgress", cardAccent); put("colorProgressDark", cardAccent)
                                 put("colorProgressEnd", "#1A000000"); put("colorProgressEndDark", "#29FFFFFF")
                                 put("isAutoProgress", nativeTimer != null && !ctx.timerPaused); put("isCCW", true)
                             })
@@ -1221,7 +1225,7 @@ object HyperIslandPayloadBuilder {
                 }
                 put("actions", actionsArray)
             }
-            applyNativeCard(visual.nativeOptions, ctx, accent, KEY_PIC_LEFT, KEY_PIC_RIGHT, actionKeys.firstOrNull())
+            applyNativeCard(visual.nativeOptions, ctx, cardAccent, KEY_PIC_LEFT, KEY_PIC_RIGHT, actionKeys.firstOrNull())
         }
 
         return JSONObject().apply {
@@ -1847,6 +1851,7 @@ object IslandRuleRepository {
                     put("notificationTimeoutMinutes", rule.visual.notificationTimeoutMinutes)
                     put("hideOnLockscreen", rule.visual.hideOnLockscreen)
                     put("highlightColorHex", rule.visual.highlightColorHex)
+                    put("cardAccentColorHex", rule.visual.cardAccentColorHex)
                     put("titleColorHex", rule.visual.titleColorHex)
                     put("titleColorDarkHex", rule.visual.titleColorDarkHex)
                     put("contentColorHex", rule.visual.contentColorHex)
@@ -1941,6 +1946,7 @@ object IslandRuleRepository {
                             notificationTimeoutMinutes = v.optInt("notificationTimeoutMinutes", 60),
                             hideOnLockscreen = v.optBoolean("hideOnLockscreen", false),
                             highlightColorHex = v.optString("highlightColorHex", "#006EFF"),
+                            cardAccentColorHex = v.optString("cardAccentColorHex", ""),
                             titleColorHex = v.optString("titleColorHex", "#17181C"),
                             titleColorDarkHex = v.optString("titleColorDarkHex", "#F2F2F5"),
                             contentColorHex = v.optString("contentColorHex", "#5B5B60"),
@@ -2844,6 +2850,8 @@ private fun IslandPreviewText(
 private fun LiveIslandPreviewCard(
     visual: IslandVisualConfig,
     trigger: TriggerConditionConfig,
+    page: IslandPreviewPage,
+    onPageChange: (IslandPreviewPage) -> Unit,
     onEdit: (IslandEditorField) -> Unit
 ) {
     val context = LocalContext.current
@@ -2855,6 +2863,11 @@ private fun LiveIslandPreviewCard(
 
     val accentColor = remember(colors.highlightColorHex) {
         Color(AndroidColor.parseColor(validAccentColor(colors.highlightColorHex)))
+    }
+    val cardAccentColor = remember(colors.highlightColorHex, colors.cardAccentColorHex) {
+        Color(AndroidColor.parseColor(validAccentColor(
+            colors.cardAccentColorHex.takeIf { it.isNotBlank() } ?: colors.highlightColorHex
+        )))
     }
 
     val show = visual.presentation(sampleCtx)
@@ -2871,7 +2884,6 @@ private fun LiveIslandPreviewCard(
     val rightContentField = if (visual.bigRightZoneType == BigIslandRightZoneType.ICON_ONLY) {
         IslandEditorField.RIGHT_MODULE
     } else IslandEditorField.RIGHT_CONTENT
-    var page by rememberSaveable { mutableStateOf(IslandPreviewPage.ISLAND) }
     fun Modifier.edit(field: IslandEditorField) =
         clickable(onClickLabel = field.label) { onEdit(field) }
 
@@ -2991,7 +3003,7 @@ private fun LiveIslandPreviewCard(
                     if (badge.isNotEmpty()) {
                         Text(badge, color = cardTitle, fontSize = 11.sp,
                             modifier = Modifier.edit(IslandEditorField.CARD_BADGE).clip(CircleShape)
-                                .background(accentColor.copy(alpha = 0.2f)).padding(horizontal = 8.dp, vertical = 2.dp))
+                                .background(cardAccentColor.copy(alpha = 0.2f)).padding(horizontal = 8.dp, vertical = 2.dp))
                     }
                     Text(text.cardTitle,
                         color = cardTitle, fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
@@ -3012,7 +3024,7 @@ private fun LiveIslandPreviewCard(
                     if (block.isNotEmpty()) {
                         Text(block, color = cardTitle, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth().edit(IslandEditorField.CARD_BLOCK)
-                                .clip(RoundedCornerShape(8.dp)).background(accentColor.copy(alpha = 0.12f)).padding(6.dp))
+                                .clip(RoundedCornerShape(8.dp)).background(cardAccentColor.copy(alpha = 0.12f)).padding(6.dp))
                     }
                 }
             }
@@ -3021,7 +3033,7 @@ private fun LiveIslandPreviewCard(
                 modifier = Modifier.fillMaxWidth().selectableGroup()
             ) {
                 IslandPreviewPage.entries.forEach { option ->
-                    HyperOsChoice(option == page, { page = option },
+                    HyperOsChoice(option == page, { onPageChange(option) },
                         label = { Text(option.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         modifier = Modifier.weight(1f))
                 }
@@ -3271,7 +3283,8 @@ private fun PaletteColorField(
     value: String,
     onColorSelected: (String) -> Unit,
     allowSystemDefault: Boolean = false,
-    allowAuto: Boolean = false
+    allowAuto: Boolean = false,
+    allowInherit: Boolean = false
 ) {
     var open by remember { mutableStateOf(false) }
     Row(
@@ -3291,7 +3304,12 @@ private fun PaletteColorField(
         Column(Modifier.weight(1f)) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
             Text(
-                if (allowSystemDefault && value.isBlank()) "Цвет темы устройства" else colorName(value),
+                when {
+                    allowInherit && value.isBlank() -> "Как на острове"
+                    allowSystemDefault && value.isBlank() -> "Цвет темы устройства"
+                    value.isBlank() -> "Не задан"
+                    else -> colorName(value)
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -3309,6 +3327,14 @@ private fun PaletteColorField(
                         Icon(Icons.Default.AutoAwesome, null)
                         Spacer(Modifier.width(8.dp))
                         Text("Авто · по иконке приложения")
+                    }
+                }
+                if (allowInherit) {
+                    HyperOsButton(onClick = { onColorSelected(""); open = false },
+                        modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.AutoAwesome, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Как на острове")
                     }
                 }
                 if (allowSystemDefault) {
@@ -3635,17 +3661,18 @@ fun IslandVisualConstructorTab(
     val liveSupported = remember(context) { LiveUpdates.isSupported(context) }
     val mode = rule.visual.editorMode(liveSupported)
     var request by remember(rule.id, mode) { mutableStateOf<IslandEditorRequest?>(null) }
+    var previewPage by rememberSaveable(rule.id) { mutableStateOf(IslandPreviewPage.ISLAND) }
     Column(Modifier.fillMaxSize()) {
         if (mode == IslandEditorMode.FOCUS) {
             Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
-                LiveIslandPreviewCard(rule.visual, rule.trigger) { field ->
+                LiveIslandPreviewCard(rule.visual, rule.trigger, previewPage, { previewPage = it }) { field ->
                     request = IslandEditorRequest(field) { completed ->
                         if (request === completed) request = null
                     }
                 }
             }
         }
-        IslandRuleSettings(rule, mode, request, onRuleChanged, Modifier.weight(1f))
+        IslandRuleSettings(rule, mode, previewPage, request, onRuleChanged, Modifier.weight(1f))
     }
 }
 
@@ -3653,6 +3680,7 @@ fun IslandVisualConstructorTab(
 private fun IslandRuleSettings(
     rule: IslandAutomationRule,
     mode: IslandEditorMode,
+    previewPage: IslandPreviewPage,
     request: IslandEditorRequest?,
     onRuleChanged: (IslandAutomationRule) -> Unit,
     modifier: Modifier
@@ -3894,7 +3922,7 @@ private fun IslandRuleSettings(
             }
         }
 
-        IslandAppearanceEditor(rule, mode, request, showAdvanced, { showAdvanced = !showAdvanced }) {
+        IslandAppearanceEditor(rule, mode, previewPage, request, showAdvanced, { showAdvanced = !showAdvanced }) {
             onRuleChanged(rule.copy(visual = it))
         }
     }
@@ -3963,6 +3991,7 @@ private fun Modifier.editorField(reveal: IslandEditorRequest?, field: IslandEdit
 private fun IslandAppearanceEditor(
     rule: IslandAutomationRule,
     mode: IslandEditorMode,
+    previewPage: IslandPreviewPage,
     request: IslandEditorRequest?,
     showAdvanced: Boolean,
     onToggleAdvanced: () -> Unit,
@@ -3974,10 +4003,12 @@ private fun IslandAppearanceEditor(
     val visual = rule.visual
     val timer = source == TriggerSourceType.CUSTOM_TIMER
     val liveSupported = remember(context) { LiveUpdates.isSupported(context) }
+    val cardPage = previewPage == IslandPreviewPage.CARD
     val cardRequest = request?.takeIf {
-        it.field == IslandEditorField.CARD_TITLE || it.field == IslandEditorField.CARD_CONTENT
+        it.field in setOf(IslandEditorField.CARD_TITLE, IslandEditorField.CARD_CONTENT,
+            IslandEditorField.CARD_BADGE, IslandEditorField.CARD_BLOCK)
     }
-    EditorSection("Оформление", "Тип острова и его содержимое", Icons.Default.Palette, cardRequest) {
+    EditorSection("Оформление", "Тип острова и общие параметры", Icons.Default.Palette) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ChoiceChips(
                 IslandEditorMode.entries.filter {
@@ -4002,19 +4033,12 @@ private fun IslandAppearanceEditor(
                     useRawJsonOverride = selected == IslandEditorMode.JSON,
                 ))
             }
-            TemplateBuilderField("Заголовок карточки", visual.expandedTitleTemplate,
-                { onChange(visual.copy(expandedTitleTemplate = it)) },
-                modifier = Modifier.editorField(cardRequest, IslandEditorField.CARD_TITLE), trigger = trigger)
-            TemplateBuilderField("Текст карточки", visual.expandedContentTemplate,
-                { onChange(visual.copy(expandedContentTemplate = it)) },
-                modifier = Modifier.editorField(cardRequest, IslandEditorField.CARD_CONTENT), singleLine = false, trigger = trigger)
             SettingToggle("Скрывать уведомление на экране блокировки",
                 "Содержимое заменяется маской ****** до разблокировки",
                 visual.hideOnLockscreen) { onChange(visual.copy(hideOnLockscreen = it)) }
 
             when (mode) {
-                IslandEditorMode.FOCUS -> PaletteColorField("Цвета острова", visual.highlightColorHex,
-                    onColorSelected = { onChange(visual.copy(highlightColorHex = it)) }, allowAuto = true)
+                IslandEditorMode.FOCUS -> Unit
                 IslandEditorMode.MEDIA -> Text("Работает с реальным уведомлением плеера. Управление передаётся плееру, раскладку выбирает HyperOS.",
                     style = MaterialTheme.typography.bodySmall)
                 IslandEditorMode.LIVE -> {
@@ -4060,16 +4084,19 @@ private fun IslandAppearanceEditor(
         IslandEditorMode.MEDIA -> Unit
         IslandEditorMode.JSON, IslandEditorMode.LIVE -> IslandActionEditor(trigger, visual, onChange)
         IslandEditorMode.FOCUS -> {
-            FocusLayoutEditor(trigger, visual, request?.takeUnless {
-                it === cardRequest || it.field == IslandEditorField.CARD_BADGE || it.field == IslandEditorField.CARD_BLOCK
-            }, onChange)
-            FocusNativeCardEditor(trigger, visual, request, onChange)
-            IslandActionEditor(trigger, visual, onChange)
+            if (cardPage) {
+                FocusNativeCardEditor(trigger, visual, request, onChange)
+                CardColorsEditor(visual, onChange)
+                IslandActionEditor(trigger, visual, onChange)
+            } else {
+                FocusLayoutEditor(trigger, visual, request?.takeUnless { it === cardRequest }, onChange)
+                IslandIconEditor(trigger, visual, request?.takeUnless { it === cardRequest }, onChange)
+            }
 
             HyperOsButton(onClick = onToggleAdvanced, modifier = Modifier.fillMaxWidth()) {
                 Text(if (showAdvanced) "Скрыть дополнительные настройки" else "Дополнительные настройки")
             }
-            if (showAdvanced) FocusBehaviorEditor(trigger, visual, onChange)
+            if (showAdvanced) FocusBehaviorEditor(trigger, visual, previewPage, onChange)
         }
     }
 }
@@ -4084,21 +4111,6 @@ private fun FocusLayoutEditor(
     val source = trigger.sourceType
     val timer = source == TriggerSourceType.CUSTOM_TIMER
     val zone = visual.bigRightZoneType
-    val iconOptions = if (source == TriggerSourceType.NOTIFICATION) {
-        listOf(IslandIconSource.SENDER_AVATAR, IslandIconSource.SOURCE_APP_ICON,
-            IslandIconSource.HOURGLASS, IslandIconSource.NONE)
-    } else {
-        listOf(IslandIconSource.HOURGLASS, IslandIconSource.NONE)
-    }
-    val selectedIcon = when {
-        visual.animatedHourglass || visual.smallIslandIconSource == IslandIconSource.HOURGLASS ->
-            IslandIconSource.HOURGLASS
-        visual.smallIslandIconSource == IslandIconSource.NONE -> IslandIconSource.NONE
-        visual.smallIslandIconSource == IslandIconSource.SENDER_AVATAR ||
-            visual.smallIslandIconSource == IslandIconSource.NOTIFICATION_LARGE -> IslandIconSource.SENDER_AVATAR
-        else -> IslandIconSource.SOURCE_APP_ICON
-    }
-
     EditorSection("Раскладка острова", "Поля выбранного модуля и иконки", Icons.Default.TextFields, request) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.editorField(request, IslandEditorField.RIGHT_MODULE)) {
@@ -4162,6 +4174,8 @@ private fun FocusLayoutEditor(
                 }
             }
 
+            PaletteColorField("Цвет острова", visual.highlightColorHex,
+                onColorSelected = { onChange(visual.copy(highlightColorHex = it)) }, allowAuto = true)
             Text("Левая часть", style = MaterialTheme.typography.titleSmall)
             val usesCompactDescription = visual.usesLeftFrontTitle()
             TemplateBuilderField("Заголовок слева",
@@ -4175,32 +4189,59 @@ private fun FocusLayoutEditor(
             SettingToggle("Акцент слева", "Окрашивать заголовок слева", visual.bigLeftUseHighlight) {
                 onChange(visual.copy(bigLeftUseHighlight = it))
             }
-            Column(Modifier.editorField(request, IslandEditorField.ICON)) {
-                Text("Иконка в острове", style = MaterialTheme.typography.titleSmall)
-                ChoiceGrid(iconOptions,
-                    selectedIcon.takeIf { it in iconOptions } ?: iconOptions.first(),
-                    { icon ->
-                        when (icon) {
-                            IslandIconSource.SENDER_AVATAR -> "Аватар"
-                            IslandIconSource.SOURCE_APP_ICON -> "Иконка приложения"
-                            IslandIconSource.HOURGLASS -> "Песочные часы"
-                            IslandIconSource.NONE -> "Без иконки"
-                            else -> icon.label
-                        }
+        }
+    }
+}
+
+
+@Composable
+private fun IslandIconEditor(
+    trigger: TriggerConditionConfig,
+    visual: IslandVisualConfig,
+    request: IslandEditorRequest?,
+    onChange: (IslandVisualConfig) -> Unit
+) {
+    val source = trigger.sourceType
+    val zone = visual.bigRightZoneType
+    val iconOptions = if (source == TriggerSourceType.NOTIFICATION) {
+        listOf(IslandIconSource.SENDER_AVATAR, IslandIconSource.SOURCE_APP_ICON,
+            IslandIconSource.HOURGLASS, IslandIconSource.NONE)
+    } else {
+        listOf(IslandIconSource.HOURGLASS, IslandIconSource.NONE)
+    }
+    val selectedIcon = when {
+        visual.animatedHourglass || visual.smallIslandIconSource == IslandIconSource.HOURGLASS ->
+            IslandIconSource.HOURGLASS
+        visual.smallIslandIconSource == IslandIconSource.NONE -> IslandIconSource.NONE
+        visual.smallIslandIconSource == IslandIconSource.SENDER_AVATAR ||
+            visual.smallIslandIconSource == IslandIconSource.NOTIFICATION_LARGE -> IslandIconSource.SENDER_AVATAR
+        else -> IslandIconSource.SOURCE_APP_ICON
+    }
+    EditorSection("Иконка", "Иконка капсулы, карточки и уведомления", Icons.Default.HourglassBottom,
+        request?.takeIf { it.field == IslandEditorField.ICON }) {
+        Column(Modifier.editorField(request, IslandEditorField.ICON),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ChoiceGrid(iconOptions,
+                selectedIcon.takeIf { it in iconOptions } ?: iconOptions.first(),
+                { icon ->
+                    when (icon) {
+                        IslandIconSource.SENDER_AVATAR -> "Аватар"
+                        IslandIconSource.SOURCE_APP_ICON -> "Иконка приложения"
+                        IslandIconSource.HOURGLASS -> "Песочные часы"
+                        IslandIconSource.NONE -> "Без иконки"
+                        else -> icon.label
                     }
-                ) { icon ->
-                    // Без картинки модуль ICON_ONLY остался бы пустым: переключаем
-                    // правую зону на текст и сохраняем видимый заголовок слева.
-                    val needsText = icon == IslandIconSource.NONE && zone == BigIslandRightZoneType.ICON_ONLY
-                    onChange(visual.copy(
-                        smallIslandIconSource = icon,
-                        bigLeftIconSource = icon,
-                        bigRightIconSource = icon,
-                        animatedHourglass = icon == IslandIconSource.HOURGLASS,
-                        bigRightZoneType = if (needsText) BigIslandRightZoneType.TEXT_PAIR else zone,
-                        bigLeftFrontTitleTemplate = if (needsText) visual.bigLeftTitleTemplate else visual.bigLeftFrontTitleTemplate
-                    ))
                 }
+            ) { icon ->
+                val needsText = icon == IslandIconSource.NONE && zone == BigIslandRightZoneType.ICON_ONLY
+                onChange(visual.copy(
+                    smallIslandIconSource = icon,
+                    bigLeftIconSource = icon,
+                    bigRightIconSource = icon,
+                    animatedHourglass = icon == IslandIconSource.HOURGLASS,
+                    bigRightZoneType = if (needsText) BigIslandRightZoneType.TEXT_PAIR else zone,
+                    bigLeftFrontTitleTemplate = if (needsText) visual.bigLeftTitleTemplate else visual.bigLeftFrontTitleTemplate
+                ))
             }
             Text(
                 if (source == TriggerSourceType.NOTIFICATION) {
@@ -4266,9 +4307,19 @@ private fun FocusNativeCardEditor(
     val notification = trigger.sourceType == TriggerSourceType.NOTIFICATION
     val timer = trigger.sourceType == TriggerSourceType.CUSTOM_TIMER
     fun change(updated: IslandNativeOptions) = onChange(visual.copy(nativeOptions = updated))
-    val nativeRequest = request?.takeIf { it.field == IslandEditorField.CARD_BADGE || it.field == IslandEditorField.CARD_BLOCK }
-    EditorSection("Карточка HyperOS", "Вид, бейдж, фон и дополнительные блоки", Icons.Default.Palette, nativeRequest) {
+    val nativeRequest = request?.takeIf {
+        it.field in setOf(IslandEditorField.CARD_TITLE, IslandEditorField.CARD_CONTENT,
+            IslandEditorField.CARD_BADGE, IslandEditorField.CARD_BLOCK)
+    }
+    EditorSection("Карточка HyperOS", "Текст, вид, бейдж, фон и дополнительные блоки", Icons.Default.Palette, nativeRequest) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            TemplateBuilderField("Заголовок карточки", visual.expandedTitleTemplate,
+                { onChange(visual.copy(expandedTitleTemplate = it)) },
+                modifier = Modifier.editorField(request, IslandEditorField.CARD_TITLE), trigger = trigger)
+            TemplateBuilderField("Текст карточки", visual.expandedContentTemplate,
+                { onChange(visual.copy(expandedContentTemplate = it)) },
+                modifier = Modifier.editorField(request, IslandEditorField.CARD_CONTENT),
+                singleLine = false, trigger = trigger)
             if (!timer) {
                 Text("Основной блок", style = MaterialTheme.typography.titleSmall)
                 ChoiceChips(FocusCardHeader.entries.filter { it != FocusCardHeader.CHAT || notification },
@@ -4316,91 +4367,117 @@ private fun FocusNativeCardEditor(
 }
 
 @Composable
+private fun CardColorsEditor(
+    visual: IslandVisualConfig,
+    onChange: (IslandVisualConfig) -> Unit
+) {
+    EditorSection("Цвета карточки", "Акцент, текст и фон развёрнутой карточки", Icons.Default.Palette) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PaletteColorField("Акцент карточки", visual.cardAccentColorHex,
+                onColorSelected = { onChange(visual.copy(cardAccentColorHex = it)) }, allowInherit = true)
+            PaletteColorField("Заголовок · светлая тема", visual.titleColorHex,
+                { onChange(visual.copy(titleColorHex = it)) })
+            PaletteColorField("Заголовок · тёмная тема", visual.titleColorDarkHex,
+                { onChange(visual.copy(titleColorDarkHex = it)) })
+            PaletteColorField("Текст · светлая тема", visual.contentColorHex,
+                { onChange(visual.copy(contentColorHex = it)) })
+            PaletteColorField("Текст · тёмная тема", visual.contentColorDarkHex,
+                { onChange(visual.copy(contentColorDarkHex = it)) })
+            PaletteColorField("Фон карточки", visual.backgroundColorHex,
+                { onChange(visual.copy(backgroundColorHex = it)) }, allowSystemDefault = true)
+            Text("Пустой акцент карточки использует цвет острова. Остальные цвета задаются независимо.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
 private fun FocusBehaviorEditor(
     trigger: TriggerConditionConfig,
     visual: IslandVisualConfig,
+    page: IslandPreviewPage,
     onChange: (IslandVisualConfig) -> Unit
 ) {
     val source = trigger.sourceType
     val context = LocalContext.current
     val glowSupported = remember(context) { supportsIslandGlow(context) }
-    EditorSection("Поведение и оформление карточки", "Параметры Focus", Icons.Default.Tune) {
+    val cardPage = page == IslandPreviewPage.CARD
+    EditorSection(
+        if (cardPage) "Поведение карточки" else "Поведение острова",
+        if (cardPage) "Уведомление, шторка и Always-On Display" else "Свечение, приоритет и раскрытие",
+        Icons.Default.Tune
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SettingToggle("Тихо обновлять раскрытый остров",
-                "Без повторного всплытия, пока открыт любой системный остров",
-                visual.nativeOptions.quietWhileExpanded) {
-                onChange(visual.copy(nativeOptions = visual.nativeOptions.copy(quietWhileExpanded = it)))
-            }
             if (source == TriggerSourceType.NOTIFICATION) {
                 Text("Сценарий HyperOS", style = MaterialTheme.typography.titleSmall)
                 ChoiceChips(IslandBusinessScene.entries.filter { it != IslandBusinessScene.MUSIC },
                     visual.businessScene, IslandBusinessScene::label) { onChange(visual.copy(businessScene = it)) }
             }
-            if (visual.highlightColorHex != AUTO_ISLAND_COLOR) {
-                PaletteColorField("Заголовок · светлая тема", visual.titleColorHex,
-                    { onChange(visual.copy(titleColorHex = it)) })
-                PaletteColorField("Заголовок · тёмная тема", visual.titleColorDarkHex,
-                    { onChange(visual.copy(titleColorDarkHex = it)) })
-                PaletteColorField("Текст · светлая тема", visual.contentColorHex,
-                    { onChange(visual.copy(contentColorHex = it)) })
-                PaletteColorField("Текст · тёмная тема", visual.contentColorDarkHex,
-                    { onChange(visual.copy(contentColorDarkHex = it)) })
-                PaletteColorField("Фон карточки", visual.backgroundColorHex,
-                    { onChange(visual.copy(backgroundColorHex = it)) }, allowSystemDefault = true)
-            }
-            if (glowSupported) {
-                Text("Свечение острова", style = MaterialTheme.typography.titleSmall)
-                ChoiceChips(IslandGlowMode.entries, visual.islandGlowMode, IslandGlowMode::label) {
-                    onChange(visual.copy(islandGlowMode = it))
+            if (cardPage) {
+                SettingToggle("Карточка в шторке", "Показывать фокус-уведомление в шторке",
+                    visual.showInNotificationShade) {
+                    onChange(visual.copy(showInNotificationShade = it))
+                }
+                SettingToggle("Смахивание удаляет уведомление", "Иначе смахивание скрывает только остров",
+                    visual.dismissOnSwipe || !visual.updatable) {
+                    onChange(visual.copy(dismissOnSwipe = it, updatable = !it))
+                }
+                SettingToggle("Тихо обновлять раскрытый остров",
+                    "Без повторного всплытия, пока открыт любой системный остров",
+                    visual.nativeOptions.quietWhileExpanded) {
+                    onChange(visual.copy(nativeOptions = visual.nativeOptions.copy(quietWhileExpanded = it)))
+                }
+                TemplateBuilderField("Текст Always-On Display", visual.aodTitleTemplate,
+                    { onChange(visual.copy(aodTitleTemplate = it)) }, trigger = trigger)
+            } else {
+                if (glowSupported) {
+                    Text("Свечение острова", style = MaterialTheme.typography.titleSmall)
+                    ChoiceChips(IslandGlowMode.entries, visual.islandGlowMode, IslandGlowMode::label) {
+                        onChange(visual.copy(islandGlowMode = it))
+                    }
+                }
+                if (source.providesProgress && source != TriggerSourceType.CUSTOM_TIMER &&
+                    visual.bigRightZoneType != BigIslandRightZoneType.CIRCULAR_PROGRESS) {
+                    SettingToggle("Прогресс в острове", "Показывать полосу, когда источник передаёт прогресс",
+                        visual.showProgressInIsland) { onChange(visual.copy(showProgressInIsland = it)) }
+                }
+                if (source != TriggerSourceType.CUSTOM_TIMER) {
+                    Text("Время показа острова: ${visual.islandTimeoutSeconds} сек", fontSize = 13.sp)
+                    Slider(visual.islandTimeoutSeconds.coerceIn(5, 300).toFloat(),
+                        { onChange(visual.copy(islandTimeoutSeconds = it.toInt())) }, valueRange = 5f..300f)
+                }
+                Text("Приоритет острова", style = MaterialTheme.typography.titleSmall)
+                val priorities = if (supportsIslandPropertyZero(context)) listOf(0, 1, 2) else listOf(1, 2)
+                ChoiceChips(priorities, visual.islandPriority.coerceIn(0, 2), { priority ->
+                    when (priority) {
+                        0 -> "Низкий"
+                        1 -> "Обычный"
+                        else -> "Высокий"
+                    }
+                }) { onChange(visual.copy(islandPriority = it)) }
+                if (supportsIslandPropertyZero(context)) {
+                    SettingToggle("Только остров", "Не дублировать событие уведомлением в шторке",
+                        visual.islandProperty == 0) {
+                        onChange(visual.copy(islandProperty = if (it) 0 else 1))
+                    }
+                }
+                SettingToggle("Раскрывать при появлении", "Открывать остров при первом показе",
+                    visual.islandFirstFloat) {
+                    onChange(visual.copy(islandFirstFloat = it))
+                }
+                if (source == TriggerSourceType.NOTIFICATION) {
+                    SettingToggle("Раскрывать при обновлении", "Повторно открывать при обновлении источника",
+                        visual.enableFloat) {
+                        onChange(visual.copy(enableFloat = it))
+                    }
+                }
+                if (visual.bigRightZoneType != BigIslandRightZoneType.ICON_ONLY) {
+                    SettingToggle("Анимировать изменение текста", "Перелистывать изменившееся значение",
+                        visual.animateIslandText) {
+                        onChange(visual.copy(animateIslandText = it))
+                    }
                 }
             }
-            if (source.providesProgress && source != TriggerSourceType.CUSTOM_TIMER &&
-                visual.bigRightZoneType != BigIslandRightZoneType.CIRCULAR_PROGRESS) {
-                SettingToggle("Прогресс в карточке", "Показывать полосу, когда источник передаёт прогресс",
-                    visual.showProgressInIsland) { onChange(visual.copy(showProgressInIsland = it)) }
-            }
-            if (source != TriggerSourceType.CUSTOM_TIMER) {
-                Text("Время показа острова: ${visual.islandTimeoutSeconds} сек", fontSize = 13.sp)
-                Slider(visual.islandTimeoutSeconds.coerceIn(5, 300).toFloat(),
-                    { onChange(visual.copy(islandTimeoutSeconds = it.toInt())) }, valueRange = 5f..300f)
-            }
-            Text("Приоритет острова", style = MaterialTheme.typography.titleSmall)
-            val priorities = if (supportsIslandPropertyZero(context)) listOf(0, 1, 2) else listOf(1, 2)
-            ChoiceChips(priorities, visual.islandPriority.coerceIn(0, 2), { priority ->
-                when (priority) {
-                    0 -> "Низкий"
-                    1 -> "Обычный"
-                    else -> "Высокий"
-                }
-            }) { onChange(visual.copy(islandPriority = it)) }
-            if (supportsIslandPropertyZero(context)) {
-                SettingToggle("Только остров", "Не дублировать событие уведомлением в шторке",
-                    visual.islandProperty == 0) {
-                    onChange(visual.copy(islandProperty = if (it) 0 else 1))
-                }
-            }
-            SettingToggle("Раскрывать при появлении", "Открывать остров при первом показе", visual.islandFirstFloat) {
-                onChange(visual.copy(islandFirstFloat = it))
-            }
-            if (source == TriggerSourceType.NOTIFICATION) {
-                SettingToggle("Раскрывать при обновлении", "Повторно открывать при обновлении источника", visual.enableFloat) {
-                    onChange(visual.copy(enableFloat = it))
-                }
-            }
-            if (visual.bigRightZoneType != BigIslandRightZoneType.ICON_ONLY) {
-                SettingToggle("Анимировать изменение текста", "Перелистывать изменившееся значение", visual.animateIslandText) {
-                    onChange(visual.copy(animateIslandText = it))
-                }
-            }
-            SettingToggle("Карточка в шторке", "Показывать фокус-уведомление в шторке", visual.showInNotificationShade) {
-                onChange(visual.copy(showInNotificationShade = it))
-            }
-            SettingToggle("Смахивание удаляет уведомление", "Иначе смахивание скрывает только остров",
-                visual.dismissOnSwipe || !visual.updatable) {
-                onChange(visual.copy(dismissOnSwipe = it, updatable = !it))
-            }
-            TemplateBuilderField("Текст Always-On Display", visual.aodTitleTemplate,
-                { onChange(visual.copy(aodTitleTemplate = it)) }, trigger = trigger)
         }
     }
 }
