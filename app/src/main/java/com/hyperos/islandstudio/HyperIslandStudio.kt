@@ -987,8 +987,12 @@ object HyperIslandPayloadBuilder {
             val rightText = rightValue.ifBlank { ctx.text.ifBlank { ctx.title } }
             when (effectiveRightZone) {
                 BigIslandRightZoneType.ICON_ONLY -> {
+                    // Иконка справа — только когда пользователь явно выбрал модуль
+                    // «Иконка». Fallback из прогресса/текста не должен дублировать
+                    // левую иконку.
+                    val explicitIconZone = visual.bigRightZoneType == BigIslandRightZoneType.ICON_ONLY
                     val rightHourglass = visual.animatedHourglass || visual.bigRightIconSource == IslandIconSource.HOURGLASS
-                    if (visual.bigRightIconSource != IslandIconSource.NONE) {
+                    if (explicitIconZone && visual.bigRightIconSource != IslandIconSource.NONE) {
                         put("picInfo", JSONObject().apply {
                             put("type", if (rightHourglass) 2 else 1)
                             put("pic", if (rightHourglass) "hourglass" else KEY_PIC_RIGHT)
@@ -996,15 +1000,10 @@ object HyperIslandPayloadBuilder {
                     }
                 }
                 BigIslandRightZoneType.TEXT_PAIR -> {
+                    // Как у системных приложений: иконка живёт только в левой зоне.
+                    // picInfo справа дублировал её и ломал нативную раскладку.
                     put("imageTextInfoRight", JSONObject().apply {
                         put("type", 2)
-                        val rightHourglass = visual.animatedHourglass || visual.bigRightIconSource == IslandIconSource.HOURGLASS
-                        if (visual.bigRightIconSource != IslandIconSource.NONE) {
-                            put("picInfo", JSONObject().apply {
-                                put("type", if (rightHourglass) 2 else 1)
-                                put("pic", if (rightHourglass) "hourglass" else KEY_PIC_RIGHT)
-                            })
-                        }
                         put("textInfo", JSONObject().apply {
                             if (text.rightLabel.isNotBlank()) put("frontTitle", text.rightLabel)
                             put("title", rightText)
@@ -1050,10 +1049,13 @@ object HyperIslandPayloadBuilder {
                             put("title", "…")
                             put("content", "Загрузка")
                         })
-                    } else if (visual.bigRightIconSource != IslandIconSource.NONE) {
-                        put("picInfo", JSONObject().apply {
-                            put("type", 1)
-                            put("pic", KEY_PIC_RIGHT)
+                    } else if (rightText.isNotBlank()) {
+                        // Без прогресса не дублируем левую иконку справа — показываем
+                        // значение системной текстовой зоной.
+                        put("textInfo", JSONObject().apply {
+                            put("title", rightText)
+                            put("showHighlightColor", visual.accentValueText)
+                            if (visual.animateIslandText) put("turnAnim", true)
                         })
                     }
                 }
@@ -3168,7 +3170,10 @@ private fun LiveIslandPreviewCard(
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.End)) {
                         when (rightZone) {
-                            BigIslandRightZoneType.ICON_ONLY -> IconSlot(visual.bigRightIconSource)
+                            BigIslandRightZoneType.ICON_ONLY ->
+                                if (visual.bigRightZoneType == BigIslandRightZoneType.ICON_ONLY) {
+                                    IconSlot(visual.bigRightIconSource)
+                                }
                             BigIslandRightZoneType.CIRCULAR_PROGRESS -> {
                                 IslandPreviewText(rightValue, valueColor, valueField, onEdit, Modifier.weight(1f), alignEnd = true)
                                 val module = Modifier.size(20.dp).edit(IslandEditorField.RIGHT_MODULE)
@@ -3183,7 +3188,6 @@ private fun LiveIslandPreviewCard(
                                 IslandPreviewText(rightValue, valueColor, valueField, onEdit, Modifier.weight(1f),
                                     label = if (textPair) text.rightLabel else "", labelField = labelField,
                                     detail = text.rightContent, detailField = rightContentField, alignEnd = true)
-                                if (textPair) IconSlot(visual.bigRightIconSource)
                             }
                         }
                     }

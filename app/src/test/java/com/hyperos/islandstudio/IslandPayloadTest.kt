@@ -167,6 +167,41 @@ class IslandPayloadTest {
 
 
     @Test
+    fun textPairKeepsTheIconOnlyInTheLeftZone() {
+        val visual = IslandVisualConfig(
+            bigRightZoneType = BigIslandRightZoneType.TEXT_PAIR,
+            bigLeftIconSource = IslandIconSource.NOTIFICATION_LARGE,
+            bigRightIconSource = IslandIconSource.NOTIFICATION_SMALL
+        )
+        val event = TriggerEventContext(TriggerSourceType.NOTIFICATION, title = "Заказ", text = "В пути")
+        val big = payload(visual, event).getJSONObject("param_island").getJSONObject("bigIslandArea")
+        assertTrue(big.getJSONObject("imageTextInfoLeft").has("picInfo"))
+        val right = big.getJSONObject("imageTextInfoRight")
+        assertFalse(right.has("picInfo"))
+        assertEquals("В пути", right.getJSONObject("textInfo").getString("title"))
+    }
+
+    @Test
+    fun iconOnlyZoneStillRendersTheRightIcon() {
+        val visual = IslandVisualConfig(bigRightZoneType = BigIslandRightZoneType.ICON_ONLY)
+        val big = payload(visual, TriggerEventContext(TriggerSourceType.NOTIFICATION, title = "Событие"))
+            .getJSONObject("param_island").getJSONObject("bigIslandArea")
+        assertTrue(big.has("picInfo"))
+    }
+
+    @Test
+    fun hiddenIconDoesNotReturnAsProgressFallback() {
+        val visual = IslandVisualConfig(
+            bigRightZoneType = BigIslandRightZoneType.CIRCULAR_PROGRESS,
+            bigRightIconSource = IslandIconSource.NOTIFICATION_SMALL
+        )
+        val event = TriggerEventContext(TriggerSourceType.NOTIFICATION, title = "Событие")
+        val big = payload(visual, event).getJSONObject("param_island").getJSONObject("bigIslandArea")
+        assertFalse(big.has("picInfo"))
+        assertFalse(big.has("imageTextInfoRight"))
+    }
+
+    @Test
     fun iconChoiceCanHidePicturesOrUseHourglass() {
         val hidden = payload(IslandVisualConfig(
             smallIslandIconSource = IslandIconSource.NONE,
