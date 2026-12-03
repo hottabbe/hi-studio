@@ -16,7 +16,7 @@ class ClockProtocolTest {
     @Test fun countdownUsesMillisecondsAndPausedClockTypeFromDeskClock() {
         val event = timerEvent(300, 125)
         val running = event.nativeTimerInfo(1000L)!!
-        assertEquals(126_000L, running.getLong("timerWhen"))
+        assertEquals(126_900L, running.getLong("timerWhen"))
         assertEquals(1000L, running.getLong("timerSystemCurrent"))
         assertEquals(300_000L, running.getLong("timerTotal"))
         assertEquals(-1, running.getInt("timerType"))
@@ -35,9 +35,13 @@ class ClockProtocolTest {
         assertTrue(digits.has("timerInfo"))
         assertEquals("hourglass", big.getJSONObject("imageTextInfoLeft").getJSONObject("picInfo").getString("pic"))
         assertEquals("hourglass_big", json.getJSONObject("animTextInfo").getJSONObject("animIconInfo").getString("src"))
+        // Static {timer} must not duplicate the native countdown.
+        assertEquals("Таймер", json.getJSONObject("animTextInfo").getString("content"))
         assertFalse(big.has("imageTextInfoRight"))
         // A second bottom progress module created the unwanted extra card height.
         assertFalse(json.has("progressInfo"))
+        assertEquals(-1, json.getInt("timerType"))
+        assertTrue(json.getLong("timerWhen") > 0L)
     }
 
     @Test fun dynamicIconCanBeEnabledForOrdinaryNotificationsWithoutAddingTimer() {

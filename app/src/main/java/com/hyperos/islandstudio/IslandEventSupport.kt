@@ -82,7 +82,9 @@ internal fun TriggerEventContext.nativeTimerInfo(now: Long = System.currentTimeM
     if (sourceType != TriggerSourceType.CUSTOM_TIMER || timerRemainingSeconds < 0 || timerUpdatedByStudio) return null
     return JSONObject().apply {
         put("timerType", if (timerPaused) -2 else -1)
-        put("timerWhen", now + timerRemainingSeconds * 1000L)
+        // DeskClock добавляет 900 мс, чтобы системные часы не отставали
+        // на кадр от момента публикации уведомления.
+        put("timerWhen", now + 900L + timerRemainingSeconds * 1000L)
         put("timerSystemCurrent", now)
         put("timerTotal", progressMax.coerceAtLeast(timerRemainingSeconds) * 1000L)
     }

@@ -116,7 +116,7 @@ class IslandNotificationTypesTest {
     fun timerShowsRemainingTimeInsteadOfOtpCode() {
         val json = paramV2(preset("таймер"), timerEvent(300, 125))
         val timer = bigArea(json).getJSONObject("sameWidthDigitInfo").getJSONObject("timerInfo")
-        assertEquals(125_000L, timer.getLong("timerWhen") - timer.getLong("timerSystemCurrent"))
+        assertEquals(125_900L, timer.getLong("timerWhen") - timer.getLong("timerSystemCurrent"))
         assertEquals(-1, timer.getInt("timerType"))
         // У таймера правая зона — это sameWidthDigitInfo, imageTextInfoRight не используется.
         assertFalse(bigArea(json).has("imageTextInfoRight"))

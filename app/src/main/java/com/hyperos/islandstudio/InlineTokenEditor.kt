@@ -29,6 +29,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** Updates the rule regex when the user edits a regex token block in the constructor. */
+internal val LocalRegexPatternUpdater = compositionLocalOf<((String) -> Unit)?> { null }
+
 /**
  * Inline token editor: plain text and variable pills share one compact field.
  * The stored template format is unchanged ([parseTemplateBlocks] / [asTemplate]).
@@ -178,6 +181,25 @@ internal fun InlineTemplateEditor(
             }
         }
         val activeToken = activeBlock?.takeIf { it.variable }?.value
+        val regexUpdater = LocalRegexPatternUpdater.current
+        if ((activeToken == "{regex_1}" || activeToken == "{regex_2}") && regexUpdater != null) {
+            val regexError = TemplateVariableEngine.regexError(trigger.regexPattern)
+            HyperOsTextField(
+                value = trigger.regexPattern,
+                onValueChange = regexUpdater,
+                label = { Text("Regex для $activeToken") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                isError = regexError != null
+            )
+            Text(
+                regexError?.let { "Ошибка regex: $it" }
+                    ?: "Это выражение используется блоками {regex_1} и {regex_2}.",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (regexError != null) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         AnimatedVisibility(visible = activeToken != null) {
             val currentGroup = activeToken?.let { islandTokenFor(it)?.group }
             val suggestions = if (currentGroup == null) {

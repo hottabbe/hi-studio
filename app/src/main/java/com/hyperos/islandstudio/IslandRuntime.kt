@@ -143,8 +143,11 @@ internal object IslandCountdownTimers {
 
     private fun publish(id: Int, session: Session, update: Boolean = false): Boolean {
         val seconds = ((session.remainingMillis + 999) / 1000).toInt()
+        // timerUpdatedByStudio=false включает нативный timerInfo HyperOS: система
+        // сама отсчитывает время и проигрывает анимацию часов. Повторная отправка
+        // раз в секунду пересоздавала весь остров и сбрасывала анимацию.
         val event = timerEvent(session.duration, seconds).copy(timerPaused = session.paused,
-            timerUpdatedByStudio = true,
+            timerUpdatedByStudio = false,
             suppressIslandAlert = update,
             title = if (session.paused) "Таймер на паузе" else "Таймер: ${formatTimer(seconds)}",
             text = if (session.paused) "Продолжите, когда будете готовы" else "Идёт обратный отсчёт")
@@ -157,15 +160,10 @@ internal object IslandCountdownTimers {
         val timer = object : CountDownTimer(session.remainingMillis, 1000L) {
             override fun onTick(millisUntilFinished: Long) {
                 if (timers[id] !== session || session.paused) return
-                val remaining = (session.deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)
-                val secondChanged = (remaining + 999) / 1000 != (session.remainingMillis + 999) / 1000
-                session.remainingMillis = remaining
-                if (secondChanged && remaining > 0 &&
-                    session.context.getSystemService(android.os.PowerManager::class.java).isInteractive &&
-                    (!session.rule.visual.hideOnLockscreen || !IslandPrivacy.isLocked(session.context))
-                ) {
-                    if (!publish(id, session, update = true)) IslandLifecycle.dismiss(session.context, id)
-                }
+                // Только храним остаток для паузы. Экран обновляет сам HyperOS
+                // по timerInfo; ежсекундный notify здесь не нужен.
+                session.remainingMillis =
+                    (session.deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)
             }
 
             override fun onFinish() {
@@ -179,7 +177,7 @@ internal object IslandCountdownTimers {
                     customActionButtonLabel = "Закрыть"
                 ))
                 postIslandSafely(session.context, id, finished, timerEvent(session.duration, 0)
-                    .copy(timerUpdatedByStudio = true))
+                    .copy(timerUpdatedByStudio = false))
             }
         }
         session.timer = timer

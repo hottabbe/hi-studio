@@ -923,7 +923,23 @@ object HyperIslandPayloadBuilder {
         }
 
         val show = visual.presentation(ctx)
-        val text = visual.focusText(ctx, show)
+        val nativeTimerInfo = ctx.nativeTimerInfo()
+        val text = visual.focusText(ctx, show).let { base ->
+            if (nativeTimerInfo == null) return@let base
+            // Нативные часы HyperOS сами показывают остаток. Убираем статичное
+            // значение {timer} из подписей, иначе рядом с отсчётом остаётся
+            // «Таймер: 05:00» на всё время работы.
+            val formatted = formatTimer(ctx.timerRemainingSeconds)
+            fun strip(value: String): String = value.replace(formatted, "")
+                .trim().trim(':', '·', '-', '—', '•').trim()
+            base.copy(
+                leftTitle = strip(base.leftTitle),
+                leftContent = strip(base.leftContent),
+                rightContent = strip(base.rightContent),
+                cardTitle = strip(base.cardTitle).ifBlank { tr("Таймер") },
+                cardContent = strip(base.cardContent)
+            )
+        }
         val compactValue = show.compactValue
         val rightValue = show.rightValue
         val accent = validAccentColor(visual.highlightColorHex)
@@ -1126,6 +1142,14 @@ object HyperIslandPayloadBuilder {
         // 4. Корневой объект param_v2
         val paramV2 = JSONObject().apply {
             put("protocol", 1)
+            // DeskClock кладёт параметры нативного отсчёта и в корень param_v2:
+            // по ним SystemUI запускает TimerTextEffectView и анимацию часов.
+            nativeTimerInfo?.let { timer ->
+                put("timerType", timer.getInt("timerType"))
+                put("timerWhen", timer.getLong("timerWhen"))
+                put("timerSystemCurrent", timer.getLong("timerSystemCurrent"))
+                put("timerTotal", timer.getLong("timerTotal"))
+            }
             // scene = "template_v2" переводит разбор на ветку v3 (baseInfo/bgInfo),
             // как это делает системный фонарик MIUI. Ветка v1 (плоские title/content)
             // использует другой набор ключей.
@@ -1178,7 +1202,7 @@ object HyperIslandPayloadBuilder {
                 }
             })
 
-            val nativeTimer = ctx.nativeTimerInfo()
+            val nativeTimer = nativeTimerInfo
             if (nativeTimer != null) {
                 // DeskClock: системный TimerTextEffectView и крупные песочные часы.
                 put("animTextInfo", JSONObject().apply {
@@ -3876,6 +3900,10 @@ fun IslandVisualConstructorTab(
     var tab by rememberSaveable(rule.id) { mutableStateOf(RuleEditorTab.APPEARANCE) }
     var slot by rememberSaveable(rule.id) { mutableStateOf<IslandEditorField?>(null) }
     val updateVisual: (IslandVisualConfig) -> Unit = { onRuleChanged(rule.copy(visual = it)) }
+    val updateRegex: (String) -> Unit = { pattern ->
+        onRuleChanged(rule.copy(trigger = rule.trigger.copy(regexPattern = pattern)))
+    }
+    CompositionLocalProvider(LocalRegexPatternUpdater provides updateRegex) {
     Column(Modifier.fillMaxSize()) {
         if (mode == IslandEditorMode.FOCUS) {
             Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
@@ -3902,6 +3930,7 @@ fun IslandVisualConstructorTab(
                     left = activeSlot == IslandEditorField.LEFT_TITLE || activeSlot == IslandEditorField.LEFT_CONTENT)
             }
         }
+    }
     }
 }
 

@@ -48,6 +48,8 @@ The template editor lets you add, replace, and reorder text and variable blocks.
 
 Select **Start timer** from the rule menu. A test run uses its own ID and does not reset an active countdown. The timer runs in the app process and is not restored after the process is stopped or the device restarts.
 
+The island uses the native HyperOS `timerInfo`, so the system clock and hourglass animate without reposting the notification every second. Pause and resume are available from the card, and finishing removes the island.
+
 Use **HyperOS card** to configure the main block, badge, background, and additional modules. Use **Card buttons** to configure the action and available button parameters. The card accent can be set independently from the island accent: a blank value follows the island, while an explicit card color never changes the capsule. The image and avatar depend on the data supplied by the source. Live Updates has separate settings for the chip and text.
 
 ### Variables and regular expressions

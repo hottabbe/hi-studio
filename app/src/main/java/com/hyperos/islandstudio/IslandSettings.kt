@@ -57,8 +57,9 @@ internal object IslandPreferences {
 }
 
 class IslandStudioApplication : Application() {
-    override fun attachBaseContext(base: Context) = super.attachBaseContext(LocalizedContext(base))
-
+    // Не оборачивайте базовый контекст приложения в ContextWrapper: HyperOS
+    // приводит его к ContextImpl при доставке broadcast в receiver и падает
+    // с ClassCastException. Локаль для Activity задаётся в MainActivity.
     override fun onCreate() {
         super.onCreate()
         refreshActiveLocale(this)
