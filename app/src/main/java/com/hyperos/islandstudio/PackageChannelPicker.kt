@@ -62,7 +62,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
@@ -482,24 +481,28 @@ private fun AppRowCard(
                 ) {
                     Text(
                         app.label,
+                        modifier = Modifier.ruleTextMarquee(),
                         style = MaterialTheme.typography.bodyLarge,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
                     Text(
                         app.packageName,
+                        modifier = Modifier.ruleTextMarquee(),
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
                     if (selected) {
                         Text(
                             channelSubtitle(selection, channels),
+                            modifier = Modifier.ruleTextMarquee(),
                             style = MaterialTheme.typography.labelSmall,
                             color = if (selection != null && !selection.allChannels)
                                 colors.primary else colors.onSurfaceVariant,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -659,24 +662,27 @@ private fun ChannelToggleRow(
         Column(Modifier.weight(1f)) {
             Text(
                 name,
+                modifier = Modifier.ruleTextMarquee(),
                 style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 1,
+                softWrap = false
             )
             when {
                 unavailable -> Text(
                     pickerText("Недоступен в приложении", "Unavailable in app"),
+                    modifier = Modifier.ruleTextMarquee(),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = false
                 )
                 channelId != null && channelId != name -> Text(
                     channelId,
+                    modifier = Modifier.ruleTextMarquee(),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = false
                 )
             }
         }

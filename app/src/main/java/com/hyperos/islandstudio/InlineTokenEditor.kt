@@ -25,7 +25,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -280,7 +279,7 @@ internal fun InlineTemplateEditor(
                 HyperOsTextField(
                     value = textDraft,
                     onValueChange = { textDraft = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
                     singleLine = singleLine,
                     placeholder = { Text("Например: Осталось ") }
                 )
@@ -329,10 +328,11 @@ private fun TokenBlockPill(
         Spacer(Modifier.width(5.dp))
         Text(
             islandTokenTitle(token),
+            modifier = Modifier.weight(1f, fill = false).ruleTextMarquee(),
             style = MaterialTheme.typography.labelLarge,
             color = if (selected) colors.onSecondaryContainer else colors.onPrimaryContainer,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            softWrap = false
         )
         if (selected) {
             Spacer(Modifier.width(4.dp))
@@ -353,13 +353,14 @@ private fun TextBlockPill(text: String, selected: Boolean, onClick: () -> Unit) 
         if (text.isBlank()) "Пробел" else text.replace("\n", " ↵ "),
         style = MaterialTheme.typography.bodyMedium,
         color = colors.onSurface,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
+        maxLines = 1,
+        softWrap = false,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) colors.surfaceContainerHighest else Color.Transparent)
             .clickable(onClickLabel = "Изменить текст", onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 6.dp)
+            .ruleTextMarquee()
     )
 }
 

@@ -3,6 +3,8 @@ package com.hyperos.islandstudio
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -18,7 +20,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -80,8 +81,8 @@ internal fun RegexFiltersEditor(
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            softWrap = false,
+                            modifier = Modifier.weight(1f).ruleTextMarquee()
                         )
                         if (error != null) {
                             Icon(
@@ -106,8 +107,8 @@ internal fun RegexFiltersEditor(
                         filter.pattern.ifBlank { "Нажмите, чтобы задать выражение" },
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 48.dp)
+                            .verticalScroll(rememberScrollState()),
                         color = if (error != null) colors.error else colors.onSurfaceVariant
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -173,9 +174,9 @@ internal fun RegexFiltersEditor(
 @Composable
 private fun MiniBadge(text: String) {
     Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
-        Text(text, Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+        Text(text, Modifier.padding(horizontal = 7.dp, vertical = 2.dp).ruleTextMarquee(),
             style = MaterialTheme.typography.labelSmall,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+            maxLines = 1, softWrap = false)
     }
 }
 
@@ -213,7 +214,7 @@ private fun RegexFilterSheet(
             onValueChange = { value -> onChange { it.copy(pattern = value) } },
             label = { Text("Регулярное выражение") },
             placeholder = { Text("\\b(\\d{4,8})\\b") },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp, max = 180.dp),
             isError = error != null
         )
         if (error != null) Text("${tr("Ошибка regex: ")}$error", color = MaterialTheme.colorScheme.error,
@@ -226,7 +227,7 @@ private fun RegexFilterSheet(
             onValueChange = { value -> onChange { it.copy(keywordContains = value) } },
             label = { Text("Слова в уведомлении для этого Regex (необязательно)") },
             placeholder = { Text("код, code, пароль") },
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().heightIn(max = 144.dp)
         )
         Text("Если поле заполнено, выражение проверяется только когда в тексте есть хотя бы одно из этих слов.",
             style = MaterialTheme.typography.bodySmall,
@@ -236,7 +237,7 @@ private fun RegexFilterSheet(
             onValueChange = { value -> onChange { it.copy(spoilerBlockedWords = value) } },
             label = { Text("Стоп-слова для этого Regex (необязательно)") },
             placeholder = { Text("промокод, реклама") },
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().heightIn(max = 144.dp)
         )
         Text("При найденном стоп-слове это выражение пропускается, остальные продолжают проверку.",
             style = MaterialTheme.typography.bodySmall,
@@ -273,7 +274,7 @@ private fun RegexPipelineTester(trigger: TriggerConditionConfig) {
             value = sample,
             onValueChange = { edited = it.take(240) },
             label = { Text("Текст для проверки") },
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().heightIn(max = 144.dp)
         )
         val result = evaluation ?: return@Column
         val rejection = result.generalRejection

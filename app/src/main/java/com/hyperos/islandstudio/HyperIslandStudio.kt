@@ -2949,6 +2949,7 @@ fun HyperIslandStudioScreen() {
                         3 -> "Система"
                         else -> "Правила"
                     },
+                        modifier = if (currentTab == 1) Modifier.ruleTextMarquee() else Modifier,
                         style = MaterialTheme.typography.titleLarge,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
@@ -3093,9 +3094,9 @@ private fun IslandPreviewText(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             if (showLabel) Text(label, style = detailStyle, color = Color.LightGray, maxLines = 1,
                  modifier = Modifier.stageSlot(labelField, onEdit))
-            Text(title, style = titleStyle, color = titleColor, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Text(title, style = titleStyle, color = titleColor, maxLines = 1, softWrap = false,
                  modifier = Modifier.stageSlot(titleField, onEdit)
-                    .padding(vertical = 5.dp))
+                    .padding(vertical = 5.dp).ruleTextMarquee())
             if (showDetail) Text(detail, style = detailStyle, color = Color.LightGray, maxLines = 1,
                  modifier = Modifier.stageSlot(detailField, onEdit))
         }
@@ -3198,7 +3199,6 @@ private fun LiveIslandPreviewCard(
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (page == IslandPreviewPage.ISLAND && canSwap) "Нажмите на слот или перетащите для обмена"
                     else "Предпросмотр · нажмите на элемент для настройки", Modifier.weight(1f),
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (page == IslandPreviewPage.ISLAND && canSwap) {
                     IconButton(onClick = { swap() }) { Icon(Icons.Default.SwapHoriz, tr("Поменять слоты местами")) }
@@ -3312,20 +3312,23 @@ private fun LiveIslandPreviewCard(
                     if (dark) colors.contentColorDarkHex else colors.contentColorHex, if (dark) "#A8A8AD" else "#5B5B60")))
                 Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
                     .background(cardBg).padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    val badge = TemplateVariableEngine.render(focusOptions.badgeTemplate, sampleCtx).trim().take(24)
+                    val badge = TemplateVariableEngine.render(focusOptions.badgeTemplate, sampleCtx).trim()
                     if (badge.isNotEmpty()) {
-                        Text(badge, color = cardTitle, fontSize = 11.sp,
+                        Text(badge, color = cardTitle, fontSize = 11.sp, maxLines = 1, softWrap = false,
                             modifier = Modifier.edit(IslandEditorField.CARD_BADGE).clip(CircleShape)
-                                .background(cardAccentColor.copy(alpha = 0.2f)).padding(horizontal = 8.dp, vertical = 2.dp))
+                                .background(cardAccentColor.copy(alpha = 0.2f)).padding(horizontal = 8.dp, vertical = 2.dp)
+                                .ruleTextMarquee())
                     }
                     Text(text.cardTitle,
                         color = cardTitle, fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth()
-                            .edit(IslandEditorField.CARD_TITLE).padding(vertical = 4.dp))
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 80.dp)
+                            .edit(IslandEditorField.CARD_TITLE).padding(vertical = 4.dp)
+                            .verticalScroll(rememberScrollState()))
                     if (text.cardContent.isNotBlank()) Text(text.cardContent,
                         color = cardContent, fontSize = 13.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth()
-                            .edit(IslandEditorField.CARD_CONTENT).padding(vertical = 4.dp))
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 96.dp)
+                            .edit(IslandEditorField.CARD_CONTENT).padding(vertical = 4.dp)
+                            .verticalScroll(rememberScrollState()))
                     val first = TemplateVariableEngine.render(focusOptions.primaryTemplate, sampleCtx).trim()
                     val second = TemplateVariableEngine.render(focusOptions.secondaryTemplate, sampleCtx).trim()
                     val block = when (focusOptions.accessory) {
@@ -3335,17 +3338,18 @@ private fun LiveIslandPreviewCard(
                         FocusCardAccessory.STANDARD -> ""
                     }
                     if (block.isNotEmpty()) {
-                        Text(block, color = cardTitle, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        Text(block, color = cardTitle, fontSize = 13.sp, maxLines = 1, softWrap = false,
                             modifier = Modifier.fillMaxWidth().edit(IslandEditorField.CARD_BLOCK)
-                                .clip(RoundedCornerShape(8.dp)).background(cardAccentColor.copy(alpha = 0.12f)).padding(6.dp))
+                                .clip(RoundedCornerShape(8.dp)).background(cardAccentColor.copy(alpha = 0.12f)).padding(6.dp)
+                                .ruleTextMarquee())
                     }
                     if (!timer && visual.actionMode != CustomActionType.NONE) {
                         Text(visual.actionMode.label, color = cardTitle, style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            maxLines = 1, softWrap = false,
                             modifier = Modifier.padding(vertical = 4.dp).clip(CircleShape)
                                 .background(cardAccentColor.copy(alpha = 0.16f))
                                 .edit(IslandEditorField.CARD_ACTION)
-                                .padding(horizontal = 10.dp, vertical = 5.dp))
+                                .padding(horizontal = 10.dp, vertical = 5.dp).ruleTextMarquee())
                     }
                 }
             }
@@ -3480,7 +3484,7 @@ private fun PackagePickerField(
                 InputChip(
                     selected = true,
                     onClick = { onSelectionChange(selection.withApp(pkg, false).applyTo(trigger)) },
-                    label = { Text("$pkg · $detail", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    label = { Text("$pkg · $detail", maxLines = 1, softWrap = false) },
                     trailingIcon = { Icon(Icons.Default.Close, tr("Убрать приложение"), Modifier.size(16.dp)) }
                 )
             }
@@ -3783,16 +3787,18 @@ private fun RuleCompactCard(
                 ) {
                     Text(
                         rule.name,
+                        modifier = Modifier.ruleTextMarquee(),
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
                     Text(
                         compactRuleSubtitle(rule),
+                        modifier = Modifier.ruleTextMarquee(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
                 }
                 HyperOsSwitch(
@@ -3914,16 +3920,18 @@ private fun NewRuleSheet(
                         ) {
                             Text(
                                 preset.name,
+                                modifier = Modifier.ruleTextMarquee(),
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false
                             )
                             Text(
                                 compactRuleSubtitle(preset),
+                                modifier = Modifier.ruleTextMarquee(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false
                             )
                         }
                     }
@@ -4155,7 +4163,7 @@ private fun TriggerSettings(rule: IslandAutomationRule, onRuleChanged: (IslandAu
                             onValueChange = { onRuleChanged(rule.copy(trigger = trig.copy(keywordContains = it))) },
                             label = { Text("Слова в уведомлении (необязательно)") },
                             placeholder = { Text("код, заказ, доставка") },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 144.dp)
                         )
                     }
                     SettingToggle(
@@ -4169,7 +4177,7 @@ private fun TriggerSettings(rule: IslandAutomationRule, onRuleChanged: (IslandAu
                             onValueChange = { onRuleChanged(rule.copy(trigger = trig.copy(spoilerBlockedWords = it))) },
                             label = { Text("Общие стоп-слова (необязательно)") },
                             placeholder = { Text("реклама, акция, спам") },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 144.dp)
                         )
                     }
 
@@ -4849,7 +4857,7 @@ private fun <T> ChoiceGrid(options: List<T>, selected: T, label: (T) -> String, 
                     HyperOsChoice(
                         selected = option == selected,
                         onClick = { if (option != selected) onSelect(option) },
-                        label = { Text(label(option), fontSize = 12.sp, maxLines = 2) },
+                        label = { Text(label(option), fontSize = 12.sp) },
                         modifier = Modifier.weight(1f)
                     )
                 }
