@@ -57,7 +57,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -3185,7 +3184,7 @@ private fun LiveIslandPreviewCard(
             }
 
             CompositionLocalProvider(LocalStageSlots provides (showSlots to activeSlot)) {
-            IslandPreviewPager(previewPager) { pageIndex ->
+            StudioAdaptivePager(previewPager, pageSpacing = 12.dp, fitPreview = true) { pageIndex ->
             val shownPage = IslandPreviewPage.entries[pageIndex]
             if (shownPage == IslandPreviewPage.SMALL) {
                 if (visual.smallIslandIconSource == IslandIconSource.NONE) {
@@ -3966,11 +3965,10 @@ fun IslandVisualConstructorTab(
             Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { target ->
             settingsScope.launch { settingsPager.animateScrollToPage(target.ordinal) }
         }
-        HorizontalPager(
+        StudioAdaptivePager(
             state = settingsPager,
-            modifier = Modifier.fillMaxWidth().weight(1f),
             pageSpacing = 16.dp,
-            verticalAlignment = Alignment.Top
+            modifier = Modifier.weight(1f, fill = false)
         ) { pageIndex ->
             val pageTab = RuleEditorTab.entries[pageIndex]
             settingsState.SaveableStateProvider(pageTab.name) {

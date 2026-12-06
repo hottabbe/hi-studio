@@ -9,15 +9,22 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
-internal fun IslandPreviewPager(state: PagerState, content: @Composable (Int) -> Unit) {
+internal fun StudioAdaptivePager(
+    state: PagerState,
+    pageSpacing: Dp,
+    modifier: Modifier = Modifier,
+    fitPreview: Boolean = false,
+    content: @Composable (Int) -> Unit
+) {
     val pageHeights = remember(state) { mutableStateMapOf<Int, Int>() }
 
     fun viewportHeight(fallback: Int): Int {
@@ -29,34 +36,32 @@ internal fun IslandPreviewPager(state: PagerState, content: @Composable (Int) ->
         return (from + (to - from) * abs(offset)).roundToInt()
     }
 
-    // Measure all three previews at their natural heights. The outer layout follows the
-    // swipe, while each preview can fit inside that viewport without being cropped.
+    // Keep adjacent pages measured, so changing which page is nearest cannot jump the height.
+    // Settings stay top-aligned in their scroll viewport; previews shrink just enough to fit.
     HorizontalPager(
         state = state,
-        modifier = Modifier.fillMaxWidth().layout { measurable, constraints ->
+        modifier = modifier.fillMaxWidth().clipToBounds().layout { measurable, constraints ->
             val pager = measurable.measure(constraints)
             val height = viewportHeight(pager.height).coerceIn(constraints.minHeight, constraints.maxHeight)
             layout(pager.width, height) {
-                pager.placeRelative(0, (height - pager.height) / 2)
+                val top = if (fitPreview) (height - pager.height) / 2 else 0
+                pager.placeRelative(0, top)
             }
         },
         beyondViewportPageCount = state.pageCount - 1,
-        pageSpacing = 12.dp,
-        verticalAlignment = Alignment.CenterVertically
+        pageSpacing = pageSpacing,
+        verticalAlignment = if (fitPreview) Alignment.CenterVertically else Alignment.Top
     ) { index ->
-        Box(
-            Modifier.fillMaxWidth()
-                .onSizeChanged { pageHeights[index] = it.height }
-                .graphicsLayer {
-                    val height = size.height
-                    if (height > 0f) {
-                        val fit = (viewportHeight(height.roundToInt()) / height).coerceAtMost(1f)
-                        scaleX = fit
-                        scaleY = fit
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
+        val page = Modifier.fillMaxWidth().onSizeChanged { pageHeights[index] = it.height }
+        val fit = if (fitPreview) Modifier.graphicsLayer {
+            val height = size.height
+            if (height > 0f) {
+                val scale = (viewportHeight(height.roundToInt()) / height).coerceAtMost(1f)
+                scaleX = scale
+                scaleY = scale
+            }
+        } else Modifier
+        Box(page.then(fit), contentAlignment = if (fitPreview) Alignment.Center else Alignment.TopStart) {
             content(index)
         }
     }
