@@ -78,7 +78,7 @@ Example: use the expression `(?:код|code)\D{0,30}(\d{4,8})` and the template 
 
 A rule stores a `regexFilters` list. Expressions are checked strictly from top to bottom; the first match wins and stops the check, and its nonempty groups become `{regex_1}`, `{regex_2}`. Use **Up** and **Down** to change the order, keeping specific patterns above general ones. The **Only notifications with a progress bar**, **Ongoing notifications only**, and manual `channelId` checks run before the expression list.
 
-Leave **Name** blank to let the editor describe the expression, for example “Number with 4–8 digits.” The description appears in the list and as a field hint, and updates as you edit the pattern. An entered name takes precedence.
+Leave **Name** blank to let the editor describe the expression in the app language (English or Russian), for example “Number of 4–8 digits.” The description appears in the list and as a field hint, and updates as you edit the pattern. An entered name takes precedence.
 
 Each expression has its own **Words in the notification** and **Stop words**. When words are set, the expression is checked only if the text contains at least one of them. A found stop word skips only that expression; the others keep checking. The general **Apply general notification words** and **Apply general stop words** toggles run before the expression list and can reject the whole notification. **Only if matched** (`requireRegexMatch`) requires at least one expression to match; deleting the last expression makes the editor clear this flag.
 

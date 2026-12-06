@@ -83,8 +83,14 @@ internal fun RegexFiltersEditor(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        if (error != null) Icon(Icons.Default.ErrorOutline, tr("Ошибка regex"),
-                            tint = colors.error, modifier = Modifier.size(18.dp))
+                        if (error != null) {
+                            Icon(
+                                Icons.Default.ErrorOutline,
+                                tr("Ошибка regex"),
+                                modifier = Modifier.size(18.dp),
+                                tint = colors.error
+                            )
+                        }
                         IconButton(
                             enabled = index > 0,
                             onClick = { writeFilters(filters.toMutableList().apply { add(index - 1, removeAt(index)) }) },
@@ -112,11 +118,13 @@ internal fun RegexFiltersEditor(
             }
         }
 
-        TextButton(onClick = {
-            val created = IslandRegexFilter()
-            writeFilters(filters + created)
-            editingId = created.id
-        }) {
+        TextButton(
+            onClick = {
+                val created = IslandRegexFilter()
+                writeFilters(filters + created)
+                editingId = created.id
+            }
+        ) {
             Icon(Icons.Default.Add, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text("Добавить регулярное выражение")
