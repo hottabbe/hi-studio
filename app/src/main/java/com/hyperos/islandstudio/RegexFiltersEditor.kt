@@ -76,7 +76,7 @@ internal fun RegexFiltersEditor(
                         Text("${index + 1}", style = MaterialTheme.typography.labelMedium,
                             color = colors.primary, modifier = Modifier.width(22.dp))
                         Text(
-                            filter.name.ifBlank { filter.pattern.ifBlank { tr("Без выражения") } },
+                            filter.displayName(),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -179,15 +179,27 @@ private fun RegexFilterSheet(
     onDelete: () -> Unit
 ) {
     val error = TemplateVariableEngine.regexError(filter.pattern)
+    val suggestedName = if (filter.name.isBlank() && filter.pattern.isNotBlank()) {
+        filter.displayName()
+    } else ""
     StudioSheet("Регулярное выражение", onDismiss) {
         HyperOsTextField(
             value = filter.name,
             onValueChange = { value -> onChange { it.copy(name = value) } },
             label = { Text("Название (необязательно)") },
-            placeholder = { Text("Например, Шестизначный код") },
+            placeholder = if (suggestedName.isEmpty()) {
+                { Text(tr("Например, Шестизначный код")) }
+            } else null,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
+        if (suggestedName.isNotEmpty()) {
+            Text(
+                suggestedName,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         HyperOsTextField(
             value = filter.pattern,
             onValueChange = { value -> onChange { it.copy(pattern = value) } },
@@ -264,7 +276,7 @@ private fun RegexPipelineTester(trigger: TriggerConditionConfig) {
                 Icon(Icons.Default.CheckCircle, null, tint = colors.primary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    "${tr("Сработало: ")}${result.matchedFilter.name.ifBlank { result.matchedFilter.pattern }}",
+                    tr("Сработало: ") + result.matchedFilter.displayName(),
                     style = MaterialTheme.typography.bodySmall, color = colors.primary
                 )
             }
@@ -283,9 +295,12 @@ private fun RegexPipelineTester(trigger: TriggerConditionConfig) {
                 RegexFilterStatus.NO_MATCH, RegexFilterStatus.NOT_EVALUATED -> colors.onSurfaceVariant
                 else -> colors.error
             }
-            val name = outcome.filter.name.ifBlank { outcome.filter.pattern.take(28) }
+            val name = outcome.filter.displayName(emptyPattern = "")
             Text("${index + 1}. ${if (name.isBlank()) outcome.reason else "$name — ${outcome.reason}"}",
                 style = MaterialTheme.typography.labelSmall, color = color)
         }
     }
 }
+
+private fun IslandRegexFilter.displayName(emptyPattern: String = tr("Без выражения")) =
+    name.ifBlank { if (pattern.isBlank()) emptyPattern else RegexHumanizer.summarize(pattern) }
