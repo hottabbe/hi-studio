@@ -14,8 +14,8 @@ android {
         applicationId = "com.hyperos.islandstudio"
         minSdk = 31
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.3.2.1"
+        versionCode = 17
+        versionName = "1.3.3"
 
         vectorDrawables {
             useSupportLibrary = true

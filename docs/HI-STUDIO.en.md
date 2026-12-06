@@ -29,6 +29,14 @@ A rule has an event source, filters, a priority, and appearance settings. For no
 
 Rules with higher priority are evaluated first. **Stop running other rules** stops processing the event after a successful post. The repeat interval still allows content to update, but suppresses another pop-up within the specified interval. Charging updates reuse the same notification ID.
 
+### Apps and channels
+
+**Select apps and channels** opens a bottom sheet. The list is built from installed apps; search matches the label and package name, and **Show system apps** adds service components. **Any app** clears the selection.
+
+Expand an app to choose its channels. Names and IDs come from the system through the notification listener and from notifications already seen; if the system does not return the list, the accumulated cache is shown, so an app's channels appear after its first notification. **Select all channels** sets `allChannels=true`: every current and future channel of the app is allowed; tapping it again keeps the app selected but blocks its channels. Checking individual channels creates an explicit set (`allChannels=false`) that does not allow channels created later. Notifications without a `channelId` pass only with all channels. Saved channels that no longer exist in the app are shown as unavailable so you can remove them, and the "selected of" count stays accurate.
+
+Filters run in order: excluded packages, then the allowed app list, then the app's channel selection. If **Manual channelId filter** is also filled in, it must match too. The card selection and the older text filter intersect: a notification passes only when both conditions match. An explicit selection with an empty channel list means "the app is selected, but its channels are denied."
+
 ### Appearance and preview
 
 | Mode | When to use it |
@@ -39,6 +47,8 @@ Rules with higher priority are evaluated first. **Stop running other rules** sto
 | **Custom JSON** | A manually written Focus template for experimenting with the format in the [API reference](HYPER-ISLAND-API.en.md) |
 
 Tap a rule to open its editor. The **⋮** menu lets you test, duplicate, or delete the rule; timer rules also have a separate countdown action. You can create a rule from a built-in template or start from scratch.
+
+Swipe the preview and settings horizontally to switch their pages independently. Tapping a tab also animates the transition in its own section.
 
 - **Appearance** — display mode and styling. Switch between **Small**, **Large**, and **Card** in the pinned preview. Tap an element or a row below the preview to open its settings. In the **Value and label** layout, use the swap button or long-press and drag one side to the other.
 - **Trigger** — rule name, event source, and conditions. Notifications support app selection, quick filters, and a regular-expression tester with editable sample text.
@@ -64,12 +74,22 @@ Use **HyperOS card** to configure the main block, badge, background, and additio
 
 Example: use the expression `(?:код|code)\D{0,30}(\d{4,8})` and the template `Code: {regex_1}`. Only nonempty captured values are numbered, so an empty alternative does not shift the index. For notifications, the search can run against the title and body together, with line breaks replaced by spaces, or against individual lines. To require a match, enable the corresponding rule filter. Substitution runs once: event text containing a literal `{time}` does not trigger a second substitution.
 
+### Multiple regular expressions
+
+A rule stores a `regexFilters` list. Expressions are checked strictly from top to bottom; the first match wins and stops the check, and its nonempty groups become `{regex_1}`, `{regex_2}`. Use **Up** and **Down** to change the order, keeping specific patterns above general ones. The **Only notifications with a progress bar**, **Ongoing notifications only**, and manual `channelId` checks run before the expression list.
+
+Each expression has its own **Words in the notification** and **Stop words**. When words are set, the expression is checked only if the text contains at least one of them. A found stop word skips only that expression; the others keep checking. The general **Apply general notification words** and **Apply general stop words** toggles run before the expression list and can reject the whole notification. **Only if matched** (`requireRegexMatch`) requires at least one expression to match; deleting the last expression makes the editor clear this flag.
+
+**Sample text** runs the same pipeline as the rule and shows the result for every expression: matched, no match, skipped by words or a stop word, empty, or invalid. The sample is not saved into the rule.
+
+Older rules with a single `regexPattern` keep working: on load it becomes a `legacy-regex` filter and participates in the same order. Those rules also keep the built-in OTP code fallback when the normal expression does not match. Export writes both `regexFilters` and the first pattern to `regexPattern` for compatibility with older versions; on import the `regexFilters` array takes precedence.
+
 ## Privacy, logs, and backups
 
 - **Hide notification on the lock screen** is a per-rule setting. A protected island replaces a code or other value with `******` and omits actions and sensitive visual elements from the masked card. This protects the notification HI Studio posts; the source notification has separate visibility settings.
 - **Logs** shows recent events and lets you filter by outcome. Tap an entry to see details and its JSON. You can create a rule from an eligible notification, with the source app and channel already filled in. Protected rules hide content and JSON. Clearing the history does not delete the log file.
 - **Keep logs** is a separate switch in the **System** tab. The JSONL log file contains the time, event type, and, where applicable, the source and rule ID. It does not record notification bodies or codes. The file rotates at about 2 MiB and retains one previous segment. Export saves both segments if present.
-- **Export / Import settings** uses a single JSON file with the rule array and global switches. Import requires confirmation and replaces the rule set. Keep backups private: templates and filters may contain data you entered manually. The `HyperIslandStudio` format marker and schema version `1` are retained so older backups can still be read.
+- **Export / Import settings** uses a single JSON file with the rule array and global switches. Import requires confirmation and **replaces** the current rules and settings; save your own copy before importing. The [importable configuration](hi-studio-merged-config.json) contains one combined OTP rule with nine expressions and five other rules. Keep backups private: templates and filters may contain data you entered manually. The `HyperIslandStudio` format marker and schema version `1` are retained so older backups can still be read.
 
 ## If the island does not appear
 
