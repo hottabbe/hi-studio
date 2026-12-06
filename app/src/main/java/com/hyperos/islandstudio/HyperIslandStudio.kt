@@ -46,9 +46,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -61,6 +58,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -3083,7 +3081,7 @@ private fun IslandPreviewText(
 private fun LiveIslandPreviewCard(
     visual: IslandVisualConfig,
     trigger: TriggerConditionConfig,
-    previewPager: androidx.compose.foundation.pager.PagerState,
+    previewPager: PagerState,
     activeSlot: IslandEditorField?,
     onVisualChange: (IslandVisualConfig) -> Unit,
     onEdit: (IslandEditorField) -> Unit
@@ -3164,7 +3162,7 @@ private fun LiveIslandPreviewCard(
         ((sampleCtx.progressPercent() ?: 0) / 100f).coerceIn(0f, 1f),
         animationSpec = tween(450), label = "Прогресс острова"
     )
-    val page = IslandPreviewPage.entries[previewPager.currentPage]
+    val page = IslandPreviewPage.entries[previewPager.settledPage]
     val previewScope = rememberCoroutineScope()
 
     HyperOsCard(Modifier.fillMaxWidth()) {
@@ -3172,9 +3170,10 @@ private fun LiveIslandPreviewCard(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (page == IslandPreviewPage.ISLAND && canSwap) "Нажмите на слот или перетащите для обмена"
                     else "Предпросмотр · нажмите на элемент для настройки", Modifier.weight(1f),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (page == IslandPreviewPage.ISLAND && canSwap) {
                     IconButton(onClick = { swap() }) { Icon(Icons.Default.SwapHoriz, tr("Поменять слоты местами")) }
@@ -3186,16 +3185,7 @@ private fun LiveIslandPreviewCard(
             }
 
             CompositionLocalProvider(LocalStageSlots provides (showSlots to activeSlot)) {
-            HorizontalPager(
-                state = previewPager,
-                modifier = Modifier.fillMaxWidth().animateContentSize(
-                    spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow),
-                    alignment = Alignment.Center
-                ),
-                pageSpacing = 12.dp,
-                verticalAlignment = Alignment.CenterVertically
-            ) { pageIndex ->
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            IslandPreviewPager(previewPager) { pageIndex ->
             val shownPage = IslandPreviewPage.entries[pageIndex]
             if (shownPage == IslandPreviewPage.SMALL) {
                 if (visual.smallIslandIconSource == IslandIconSource.NONE) {
@@ -3336,8 +3326,7 @@ private fun LiveIslandPreviewCard(
             }
             }
             }
-            }
-            StudioSegments(IslandPreviewPage.entries, page, IslandPreviewPage::label,
+            StudioSegments(IslandPreviewPage.entries, previewPager, IslandPreviewPage::label,
                 Modifier.padding(top = 8.dp)) { target ->
                 previewScope.launch { previewPager.animateScrollToPage(target.ordinal) }
             }
@@ -3952,8 +3941,7 @@ fun IslandVisualConstructorTab(
         IslandPreviewPage.entries.size
     }
     val settingsPager = rememberPagerState { RuleEditorTab.entries.size }
-    val previewPage = IslandPreviewPage.entries[previewPager.currentPage]
-    val tab = RuleEditorTab.entries[settingsPager.currentPage]
+    val previewPage = IslandPreviewPage.entries[previewPager.settledPage]
     val settingsScope = rememberCoroutineScope()
     val settingsState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val updateVisual: (IslandVisualConfig) -> Unit = { onRuleChanged(rule.copy(visual = it)) }
@@ -3974,14 +3962,15 @@ fun IslandVisualConstructorTab(
                     slot, updateVisual) { slot = it }
             }
         }
-        StudioSegments(RuleEditorTab.entries, tab, RuleEditorTab::label,
+        StudioSegments(RuleEditorTab.entries, settingsPager, RuleEditorTab::label,
             Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { target ->
             settingsScope.launch { settingsPager.animateScrollToPage(target.ordinal) }
         }
         HorizontalPager(
             state = settingsPager,
-            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).animateContentSize(),
-            pageSpacing = 16.dp
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            pageSpacing = 16.dp,
+            verticalAlignment = Alignment.Top
         ) { pageIndex ->
             val pageTab = RuleEditorTab.entries[pageIndex]
             settingsState.SaveableStateProvider(pageTab.name) {

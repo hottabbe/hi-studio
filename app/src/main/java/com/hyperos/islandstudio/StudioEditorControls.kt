@@ -1,8 +1,5 @@
 package com.hyperos.islandstudio
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -11,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -24,13 +22,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -58,27 +62,41 @@ internal fun StudioSheet(title: String, onDismiss: () -> Unit, content: @Composa
 
 @Composable
 internal fun <T> StudioSegments(
-    options: List<T>, selected: T, label: (T) -> String, modifier: Modifier = Modifier,
+    options: List<T>, pager: PagerState, label: (T) -> String, modifier: Modifier = Modifier,
     onSelect: (T) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
-    Row(modifier.fillMaxWidth().background(colors.surfaceContainerHigh, CircleShape)
-        .padding(3.dp).selectableGroup()) {
-        options.forEach { option ->
-            val active = option == selected
-            val color by animateColorAsState(if (active) colors.primaryContainer else Color.Transparent,
-                spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow), label = "Segment")
-            Box(Modifier.weight(1f).clip(CircleShape).background(color)
+    val position = (pager.currentPage + pager.currentPageOffsetFraction)
+        .coerceIn(0f, options.lastIndex.toFloat())
+    Row(
+        modifier.fillMaxWidth().background(colors.surfaceContainerHigh, CircleShape)
+            .padding(3.dp).selectableGroup()
+            .drawBehind {
+                val width = size.width / options.size
+                val index = if (layoutDirection == LayoutDirection.Ltr) position
+                    else options.lastIndex - position
+                drawRoundRect(
+                    color = colors.primaryContainer,
+                    topLeft = Offset(width * index, 0f),
+                    size = Size(width, size.height),
+                    cornerRadius = CornerRadius(size.height / 2f)
+                )
+            }
+    ) {
+        options.forEachIndexed { index, option ->
+            val active = index == pager.currentPage
+            val emphasis = 1f - abs(index - position).coerceAtMost(1f)
+            Box(Modifier.weight(1f).clip(CircleShape)
                 .selectable(active, role = Role.Tab, onClick = {
-                    if (!active) {
+                    if (index != pager.targetPage) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelect(option)
                     }
                 }).heightIn(min = 40.dp).padding(horizontal = 4.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center) {
                 Text(label(option), style = MaterialTheme.typography.labelLarge,
-                    color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant)
+                    color = lerp(colors.onSurfaceVariant, colors.onPrimaryContainer, emphasis))
             }
         }
     }
