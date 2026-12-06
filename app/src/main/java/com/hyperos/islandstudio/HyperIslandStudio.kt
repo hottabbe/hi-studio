@@ -273,6 +273,7 @@ data class TriggerConditionConfig(
     // Фильтры для NOTIFICATION:
     val packageFilter: String = "",            // Пакеты через запятую или пусто = любые
     val excludedPackages: String = "com.android.systemui",
+    val matchNoPackages: Boolean = false,      // Явно снят выбор со всех приложений
     val channelIdFilter: String = "",          // Ручной фильтр по NotificationChannel ID
     val packageChannelSelections: List<PackageChannelSelection> = emptyList(),
     val keywordContains: String = "",          // Ключевые слова (через запятую)
@@ -1930,6 +1931,7 @@ object IslandRuleRepository {
                     put("sourceType", rule.trigger.sourceType.name)
                     put("packageFilter", rule.trigger.packageFilter)
                     put("excludedPackages", rule.trigger.excludedPackages)
+                    put("matchNoPackages", rule.trigger.matchNoPackages)
                     put("channelIdFilter", rule.trigger.channelIdFilter)
                     put("packageChannelSelections", JSONArray().apply {
                         rule.trigger.packageChannelSelections.forEach { selection ->
@@ -2049,6 +2051,7 @@ object IslandRuleRepository {
                                 .getOrDefault(TriggerSourceType.NOTIFICATION),
                             packageFilter = t.optString("packageFilter"),
                             excludedPackages = t.optString("excludedPackages", "com.android.systemui"),
+                            matchNoPackages = t.optBoolean("matchNoPackages"),
                             channelIdFilter = t.optString("channelIdFilter"),
                             packageChannelSelections = t.optJSONArray("packageChannelSelections")?.let { arr ->
                                 buildList {
@@ -2320,6 +2323,7 @@ object TriggerEngine {
         if (cond.sourceType != ctx.sourceType) return null
         when (cond.sourceType) {
             TriggerSourceType.NOTIFICATION -> {
+                if (cond.matchNoPackages) return null
                 // 1. Исключенные пакеты
                 if (cond.excludedPackages.isNotBlank()) {
                     val excluded = cond.excludedPackages.split(",").map { it.trim() }.filter { it.isNotEmpty() }
@@ -3411,36 +3415,29 @@ internal fun SettingToggle(title: String, subtitle: String, checked: Boolean, on
 
 @Composable
 private fun PackagePickerField(
-    value: String,
-    channelSelections: List<PackageChannelSelection>,
-    onSelectionChange: (Set<String>, Map<String, PackageChannelSelection>) -> Unit,
+    trigger: TriggerConditionConfig,
+    onSelectionChange: (TriggerConditionConfig) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var pickerOpen by remember { mutableStateOf(false) }
-    val selected = remember(value) {
-        value.split(',').map(String::trim).filter(String::isNotEmpty).toSet()
-    }
-    val selections = remember(channelSelections) {
-        channelSelections.associateBy { it.packageName.lowercase(java.util.Locale.ROOT) }
-    }
-    fun selectionFor(pkg: String): PackageChannelSelection? =
-        selections[pkg.lowercase(java.util.Locale.ROOT)]
-
-    fun commit(next: Set<String>, nextSelections: Map<String, PackageChannelSelection>) {
-        onSelectionChange(next, nextSelections)
-    }
+    val selection = remember(trigger) { PackagePickerSelection.from(trigger) }
+    val partial = selection.channels.values.count { !it.allChannels }
 
     HyperOsButton(onClick = { pickerOpen = true }, modifier = modifier.fillMaxWidth()) {
         Icon(Icons.Default.Apps, contentDescription = null)
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
             Text("Выбрать приложения и каналы", fontWeight = FontWeight.Medium)
-            val partial = selected.count { selectionFor(it)?.allChannels == false }
             Text(
                 when {
-                    selected.isEmpty() -> "Любое приложение · все каналы"
-                    partial == 0 -> "${tr("Выбрано приложений: ")}${selected.size}${tr(" · все каналы")}"
-                    else -> "${tr("Приложений: ")}${selected.size}${tr(" · свои каналы: ")}$partial"
+                    selection.allApps -> buildString {
+                        append(tr("Все приложения"))
+                        if (selection.excluded.isNotEmpty()) append(tr(" · исключено: ") + selection.excluded.size)
+                        if (partial > 0) append(tr(" · свои каналы: ") + partial)
+                    }
+                    selection.included.isEmpty() -> tr("Ничего не выбрано")
+                    partial == 0 -> "${tr("Выбрано приложений: ")}${selection.included.size}${tr(" · все каналы")}"
+                    else -> "${tr("Приложений: ")}${selection.included.size}${tr(" · свои каналы: ")}$partial"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -3448,19 +3445,19 @@ private fun PackagePickerField(
         }
         Icon(Icons.Default.ChevronRight, contentDescription = null)
     }
-    if (selected.isNotEmpty()) {
+    if (selection.included.isNotEmpty()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            selected.forEach { pkg ->
-                val selection = selectionFor(pkg)
+            selection.included.forEach { pkg ->
+                val channels = selection.channels[pkg]
                 val detail = when {
-                    selection == null || selection.allChannels -> tr("все каналы")
-                    selection.channelIds.isEmpty() -> tr("без каналов")
-                    else -> "${tr("каналы: ")}${selection.channelIds.size}"
+                    channels == null || channels.allChannels -> tr("все каналы")
+                    channels.channelIds.isEmpty() -> tr("без каналов")
+                    else -> "${tr("каналы: ")}${channels.channelIds.size}"
                 }
                 InputChip(
                     selected = true,
-                    onClick = { commit(selected - pkg, selections - pkg) },
+                    onClick = { onSelectionChange(selection.withApp(pkg, false).applyTo(trigger)) },
                     label = { Text("$pkg · $detail", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     trailingIcon = { Icon(Icons.Default.Close, tr("Убрать приложение"), Modifier.size(16.dp)) }
                 )
@@ -3469,11 +3466,10 @@ private fun PackagePickerField(
     }
     if (pickerOpen) {
         PackageChannelPickerSheet(
-            selectedPackages = selected,
-            selections = selections,
-            onApply = { packages, channels ->
+            initialSelection = selection,
+            onApply = { next ->
                 pickerOpen = false
-                commit(packages, channels)
+                if (next != selection) onSelectionChange(next.applyTo(trigger))
             },
             onDismiss = { pickerOpen = false }
         )
@@ -4122,14 +4118,8 @@ private fun TriggerSettings(rule: IslandAutomationRule, onRuleChanged: (IslandAu
 
                 if (trig.sourceType == TriggerSourceType.NOTIFICATION) {
                     PackagePickerField(
-                        value = trig.packageFilter,
-                        channelSelections = trig.packageChannelSelections,
-                        onSelectionChange = { packages, channels ->
-                            onRuleChanged(rule.copy(trigger = trig.copy(
-                                packageFilter = packages.joinToString(","),
-                                packageChannelSelections = channels.values.toList()
-                            )))
-                        }
+                        trigger = trig,
+                        onSelectionChange = { onRuleChanged(rule.copy(trigger = it)) }
                     )
 
                     SettingToggle(

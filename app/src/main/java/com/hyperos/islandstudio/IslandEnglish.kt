@@ -97,6 +97,8 @@ internal val islandEnglishUi: Map<String, String> = mapOf(
     "Время вышло" to "Time's up",
     "Время срабатывания события (ЧЧ:ММ)" to "Event trigger time (HH:MM)",
     "Все приложения" to "All apps",
+    "Ничего не выбрано" to "Nothing selected",
+    " · исключено: " to " · excluded: ",
     "Встроенный таймер / Помодоро" to "Built-in timer / Pomodoro",
     "Всё готово" to "We’re all set",
     "Вторая скобочная группа захвата из вашего Regex-выражения" to "The second capturing group in parentheses from your regex expression",

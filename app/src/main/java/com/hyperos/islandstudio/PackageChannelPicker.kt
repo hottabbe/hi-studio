@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -60,6 +61,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
@@ -87,32 +89,21 @@ private data class PickerApp(
     val packageName: String,
     val isSystem: Boolean,
     val icon: Drawable?
-)
+) {
+    val key: String get() = packageName.lowercase(Locale.ROOT)
+}
 
-private enum class TriState { Checked, Indeterminate, Unchecked }
-
-/**
- * Нижний лист выбора приложений и каналов уведомлений.
- *
- * Пустой [selectedPackages] означает «Любое приложение». Для приложения без
- * записи в [selections] действуют все каналы; явная запись с allChannels=true
- * делает то же самое, но сохраняет выбор пользователя. Запись с
- * allChannels=false и пустым списком означает «приложение выбрано, но каналы
- * не разрешены».
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PackageChannelPickerSheet(
-    selectedPackages: Set<String>,
-    selections: Map<String, PackageChannelSelection>,
-    onApply: (Set<String>, Map<String, PackageChannelSelection>) -> Unit,
+    initialSelection: PackagePickerSelection,
+    onApply: (PackagePickerSelection) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var editedPackages by remember(selectedPackages) { mutableStateOf(selectedPackages) }
-    var editedSelections by remember(selections) { mutableStateOf(selections) }
+    var edited by remember(initialSelection) { mutableStateOf(initialSelection) }
     var query by remember { mutableStateOf("") }
     var showSystem by remember { mutableStateOf(false) }
     var apps by remember { mutableStateOf<List<PickerApp>?>(null) }
@@ -162,7 +153,7 @@ internal fun PackageChannelPickerSheet(
     // Подсчёты «2 из 5» для уже сохранённых частичных выборов должны быть
     // точными сразу, поэтому их каналы подгружаем при открытии листа.
     LaunchedEffect(Unit) {
-        editedSelections.values
+        initialSelection.channels.values
             .filter { !it.allChannels }
             .map { it.packageName }
             .distinct()
@@ -177,69 +168,41 @@ internal fun PackageChannelPickerSheet(
     }
 
     fun reset() {
-        editedPackages = emptySet()
-        editedSelections = emptyMap()
+        edited = PackagePickerSelection()
         expandedPackage = null
     }
 
-    // Названия пакетов из старых копий могут отличаться регистром: движок
-    // сравнивает их без учёта регистра, поэтому и пикер обязан так же.
-    fun selectionFor(packageName: String): PackageChannelSelection? =
-        editedSelections[packageName]
-            ?: editedSelections.entries.firstOrNull {
-                it.key.equals(packageName, ignoreCase = true)
-            }?.value
+    val installed = remember(apps) { apps.orEmpty().mapTo(mutableSetOf()) { it.key } }
+    val masterMark = edited.masterMark(installed)
 
     fun toggleApp(packageName: String) {
-        if (packageName in editedPackages) {
-            editedPackages = editedPackages - packageName
-            if (expandedPackage == packageName) expandedPackage = null
-        } else {
-            editedPackages = editedPackages + packageName
-            // Явный выбор каналов снимаем: новое приложение разрешает все.
-            editedSelections = editedSelections - packageName
-        }
+        edited = edited.toggleApp(packageName, installed)
     }
 
     fun selectAllChannels(packageName: String) {
-        val current = selectionFor(packageName)
-        val next = if (current == null || current.allChannels) {
-            // Повторное нажатие снимает выбор: приложение остаётся выбранным,
-            // но ни один канал не разрешён.
-            PackageChannelSelection(
-                packageName = packageName,
-                channelIds = emptyList(),
-                allChannels = false
-            )
-        } else {
-            PackageChannelSelection(packageName = packageName, allChannels = true)
-        }
-        editedPackages = editedPackages + packageName
-        editedSelections = editedSelections - packageName + (packageName to next)
+        val allSelected = edited.includes(packageName) &&
+            edited.channels[packageName]?.allChannels != false
+        edited = edited.withChannels(PackageChannelSelection(packageName, allChannels = !allSelected))
     }
 
     fun toggleChannel(packageName: String, channelId: String, availableIds: List<String>) {
-        val selection = selectionFor(packageName)
+        val selection = edited.channels[packageName]
         val selectedIds = when {
-            packageName !in editedPackages -> emptySet()
+            !edited.includes(packageName) -> emptySet()
             selection == null || selection.allChannels -> availableIds.toSet()
             else -> selection.channelIds.toSet()
         }
         val next = if (channelId in selectedIds) selectedIds - channelId else selectedIds + channelId
-        editedPackages = editedPackages + packageName
-        editedSelections = editedSelections - packageName + (packageName to PackageChannelSelection(
+        edited = edited.withChannels(PackageChannelSelection(
             packageName = packageName,
             channelIds = next.toList(),
             allChannels = false
         ))
     }
 
-    val filteredApps = remember(apps, query, showSystem, editedPackages, editedSelections) {
+    val filteredApps = remember(apps, query, showSystem) {
         val all = apps.orEmpty()
-        val visible = if (showSystem) all else all.filter {
-            !it.isSystem || it.packageName in editedPackages ||
-                editedSelections.keys.any { key -> key.equals(it.packageName, ignoreCase = true) }
-        }
+        val visible = if (showSystem) all else all.filterNot { it.isSystem }
         val needle = query.trim().lowercase(Locale.ROOT)
         if (needle.isEmpty()) visible else visible.filter {
             it.label.lowercase(Locale.ROOT).contains(needle) ||
@@ -327,8 +290,8 @@ internal fun PackageChannelPickerSheet(
                         )
                         Text(
                             pickerText(
-                                "Служебные компоненты, драйверы и навигация",
-                                "Service components, drivers and navigation"
+                                "Меняет только видимость в списке",
+                                "Only changes which apps are shown"
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -354,10 +317,10 @@ internal fun PackageChannelPickerSheet(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                item(key = "any") {
-                    AnyAppRow(
-                        selected = editedPackages.isEmpty(),
-                        onClick = ::reset
+                item(key = "all") {
+                    AllAppsRow(
+                        mark = masterMark,
+                        onClick = { edited = edited.toggleMaster(installed) }
                     )
                 }
                 when {
@@ -371,8 +334,8 @@ internal fun PackageChannelPickerSheet(
                         )
                     }
                     else -> items(filteredApps, key = { it.packageName }) { app ->
-                        val selected = app.packageName in editedPackages
-                        val selection = selectionFor(app.packageName)
+                        val selected = edited.includes(app.key)
+                        val selection = edited.channels[app.key]
                         val channels = channelCache[app.packageName]
                         val expanded = expandedPackage == app.packageName
                         AppRowCard(
@@ -382,18 +345,18 @@ internal fun PackageChannelPickerSheet(
                             channels = channels,
                             channelsLoading = expanded && channels == null,
                             expanded = expanded,
-                            onToggleApp = { toggleApp(app.packageName) },
+                            onToggleApp = { toggleApp(app.key) },
                             onToggleExpanded = {
                                 expandedPackage = if (expanded) null else app.packageName
                             },
                             onToggleChannel = { channelId ->
                                 toggleChannel(
-                                    packageName = app.packageName,
+                                    packageName = app.key,
                                     channelId = channelId,
                                     availableIds = channels.orEmpty().map { it.id }
                                 )
                             },
-                            onSelectAllChannels = { selectAllChannels(app.packageName) }
+                            onSelectAllChannels = { selectAllChannels(app.key) }
                         )
                     }
                 }
@@ -416,28 +379,7 @@ internal fun PackageChannelPickerSheet(
                     Text(tr("Сбросить"))
                 }
                 HyperOsButton(
-                    onClick = {
-                        val cleaned = editedSelections
-                            .filterKeys { key ->
-                                editedPackages.any { it.equals(key, ignoreCase = true) }
-                            }
-                            .mapValues { (packageName, selection) ->
-                                if (selection.allChannels) {
-                                    PackageChannelSelection(
-                                        packageName = packageName,
-                                        allChannels = true
-                                    )
-                                } else {
-                                    PackageChannelSelection(
-                                        packageName = packageName,
-                                        channelIds = selection.channelIds.distinct(),
-                                        allChannels = false
-                                    )
-                                }
-                            }
-                        onApply(editedPackages, cleaned)
-                        onDismiss()
-                    },
+                    onClick = { onApply(edited) },
                     modifier = Modifier.weight(1f),
                     prominent = true
                 ) {
@@ -449,20 +391,23 @@ internal fun PackageChannelPickerSheet(
 }
 
 @Composable
-private fun AnyAppRow(selected: Boolean, onClick: () -> Unit) {
+private fun AllAppsRow(mark: PackagePickerMark, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val status = when (mark) {
+        PackagePickerMark.Checked -> pickerText("Выбраны все приложения", "All apps selected")
+        PackagePickerMark.Indeterminate -> pickerText("Выбрана часть приложений или каналов", "Some apps or channels selected")
+        PackagePickerMark.Unchecked -> pickerText("Ничего не выбрано", "Nothing selected")
+    }
     Surface(shape = PickerCardShape, color = colors.surfaceContainer) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .toggleable(selected, role = Role.Checkbox) { onClick() }
-                .semantics {
-                    stateDescription = if (selected) {
-                        pickerText("Выбраны все приложения", "All apps selected")
-                    } else {
-                        pickerText("Не выбрано", "Not selected")
-                    }
-                }
+                .triStateToggleable(
+                    state = mark.toggleableState,
+                    role = Role.Checkbox,
+                    onClick = onClick
+                )
+                .semantics { stateDescription = status }
                 .heightIn(min = 64.dp)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -483,26 +428,16 @@ private fun AnyAppRow(selected: Boolean, onClick: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    pickerText("Любое приложение", "Any app"),
+                    pickerText("Все приложения", "All apps"),
                     style = MaterialTheme.typography.titleSmall
                 )
                 Text(
-                    if (selected) {
-                        pickerText(
-                            "Уведомления всех приложений",
-                            "Notifications from all apps"
-                        )
-                    } else {
-                        pickerText(
-                            "Снять выбор со всех приложений",
-                            "Clear selection of all apps"
-                        )
-                    },
+                    status,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
                 )
             }
-            TriStateMark(if (selected) TriState.Checked else TriState.Unchecked)
+            TriStateMark(mark)
         }
     }
 }
@@ -521,12 +456,17 @@ private fun AppRowCard(
     onSelectAllChannels: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val mark = when {
+        !selected -> PackagePickerMark.Unchecked
+        selection == null || selection.allChannels -> PackagePickerMark.Checked
+        else -> PackagePickerMark.Indeterminate
+    }
     Surface(shape = PickerCardShape, color = colors.surfaceContainer) {
         Column {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .toggleable(selected, role = Role.Checkbox) { onToggleApp() }
+                    .triStateToggleable(mark.toggleableState, role = Role.Checkbox, onClick = onToggleApp)
                     .semantics {
                         stateDescription = appStateDescription(selected, selection, channels)
                     }
@@ -563,13 +503,7 @@ private fun AppRowCard(
                         )
                     }
                 }
-                TriStateMark(
-                    when {
-                        !selected -> TriState.Unchecked
-                        selection == null || selection.allChannels -> TriState.Checked
-                        else -> TriState.Indeterminate
-                    }
-                )
+                TriStateMark(mark)
                 IconButton(onClick = onToggleExpanded, modifier = Modifier.size(48.dp)) {
                     Icon(
                         if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -806,12 +740,19 @@ private fun AppIcon(drawable: Drawable?) {
     }
 }
 
+private val PackagePickerMark.toggleableState: ToggleableState
+    get() = when (this) {
+        PackagePickerMark.Checked -> ToggleableState.On
+        PackagePickerMark.Indeterminate -> ToggleableState.Indeterminate
+        PackagePickerMark.Unchecked -> ToggleableState.Off
+    }
+
 @Composable
-private fun TriStateMark(state: TriState) {
+private fun TriStateMark(state: PackagePickerMark) {
     val colors = MaterialTheme.colorScheme
     Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
         when (state) {
-            TriState.Checked -> Box(
+            PackagePickerMark.Checked -> Box(
                 Modifier
                     .size(24.dp)
                     .background(colors.primary, CircleShape),
@@ -824,7 +765,7 @@ private fun TriStateMark(state: TriState) {
                     tint = colors.onPrimary
                 )
             }
-            TriState.Indeterminate -> Box(
+            PackagePickerMark.Indeterminate -> Box(
                 Modifier
                     .size(24.dp)
                     .background(colors.primary, CircleShape),
@@ -837,7 +778,7 @@ private fun TriStateMark(state: TriState) {
                         .background(colors.onPrimary, CircleShape)
                 )
             }
-            TriState.Unchecked -> Box(
+            PackagePickerMark.Unchecked -> Box(
                 Modifier
                     .size(24.dp)
                     .border(1.5.dp, colors.outline, CircleShape)
