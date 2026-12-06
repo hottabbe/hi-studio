@@ -36,6 +36,18 @@ internal object IslandPreferences {
         .putBoolean("enabled", updated.enabled).putBoolean("fileLogging", updated.fileLogging)
         .putString("app_language", updated.language.persisted)
 
+    /** True when the user already has any persisted app setting. */
+    fun hasStored(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(ISLAND_PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.contains("enabled") || prefs.contains("fileLogging") || prefs.contains("app_language")
+    }
+
+    /** Re-reads persisted settings after a first-run atomic write. */
+    fun refresh(context: Context) {
+        init(context)
+        refreshActiveLocale(context)
+    }
+
     fun change(context: Context, updated: IslandSettings, persist: Boolean = true) {
         val previous = state.value
         if (previous == updated) return

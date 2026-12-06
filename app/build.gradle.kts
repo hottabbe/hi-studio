@@ -6,6 +6,29 @@ plugins {
 
 val releaseKeystore = System.getenv("HI_STUDIO_KEYSTORE")
 
+// docs/hi-studio-merged-config.json is the single source of first-run defaults.
+// Copy it into an AGP-generated asset directory so the checked-in config is not duplicated.
+abstract class BundleDefaultsTask : DefaultTask() {
+    @get:InputFile
+    abstract val config: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun sync() {
+        val target = outputDir.get().asFile.resolve("hi-studio-merged-config.json")
+        target.parentFile.mkdirs()
+        config.get().asFile.copyTo(target, overwrite = true)
+    }
+}
+
+val syncBundledDefaults = tasks.register<BundleDefaultsTask>("syncBundledDefaults") {
+    description = "Bundles docs/hi-studio-merged-config.json as the first-run config asset."
+    config.set(rootProject.layout.projectDirectory.file("docs/hi-studio-merged-config.json"))
+    outputDir.set(layout.buildDirectory.dir("generated/hiStudioBundledDefaults"))
+}
+
 android {
     namespace = "com.hyperos.islandstudio"
     compileSdk = 37
@@ -14,8 +37,8 @@ android {
         applicationId = "com.hyperos.islandstudio"
         minSdk = 31
         targetSdk = 36
-        versionCode = 18
-        versionName = "1.4"
+        versionCode = 19
+        versionName = "1.4.1"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -71,6 +94,12 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(syncBundledDefaults, BundleDefaultsTask::outputDir)
     }
 }
 

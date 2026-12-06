@@ -34,7 +34,7 @@ class IslandNotificationTypesTest {
     private fun rightTitle(json: JSONObject): String =
         bigArea(json).getJSONObject("imageTextInfoRight").getJSONObject("textInfo").getString("title")
 
-    private fun presets() = IslandRuleRepository.createDefaultPresetRules()
+    private fun presets() = IslandRuleRepository.createRuleTemplates()
 
     private fun preset(namePart: String): IslandVisualConfig =
         presets().first { it.name.contains(namePart, ignoreCase = true) }.visual

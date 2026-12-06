@@ -1615,14 +1615,38 @@ object IslandRuleRepository {
     fun init(context: Context) {
         val prefs = context.getSharedPreferences(ISLAND_PREFS_NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_RULES_JSON, null)
-        if (raw.isNullOrBlank()) {
-            val defaults = createDefaultPresetRules()
-            _rules.value = defaults
-            saveToPrefs(context, defaults)
-        } else {
-            _rules.value = runCatching { deserializeRules(JSONArray(raw), legacy = prefs.getInt(KEY_RULES_FORMAT, 0) < 1) }
-                .getOrElse { createDefaultPresetRules() }
-        }
+        val firstRun = raw.isNullOrBlank()
+        val bundled by lazy { IslandBundledDefaults.load(context) }
+
+        _rules.value = resolveInitialRules(
+            raw = raw,
+            legacy = prefs.getInt(KEY_RULES_FORMAT, 0) < 1
+        ) { bundled?.rules.orEmpty() }
+
+        if (!firstRun) return
+        val defaults = bundled ?: return // Missing asset: retry on next launch.
+        val applySettings = !IslandPreferences.hasStored(context)
+        // One editor keeps rules and first-run settings consistent for both the
+        // startup process and notification-listener call sites.
+        val editor = prefs.edit()
+            .putString(KEY_RULES_JSON, serializeRules(_rules.value).toString())
+            .putInt(KEY_RULES_FORMAT, 1)
+        if (applySettings) IslandPreferences.write(editor, defaults.settings)
+        editor.apply()
+        if (applySettings) IslandPreferences.refresh(context)
+    }
+
+    /**
+     * Missing rules get the bundled config; an existing JSON array is user data
+     * and is preserved even when it is an explicit empty list (`[]`).
+     */
+    internal fun resolveInitialRules(
+        raw: String?,
+        legacy: Boolean,
+        bundled: () -> List<IslandAutomationRule>
+    ): List<IslandAutomationRule> {
+        if (raw.isNullOrBlank()) return bundled()
+        return runCatching { deserializeRules(JSONArray(raw), legacy) }.getOrElse { bundled() }
     }
 
     fun addOrUpdateRule(context: Context, rule: IslandAutomationRule) {
@@ -1704,10 +1728,8 @@ object IslandRuleRepository {
         _logs.value = emptyList()
     }
 
-    /**
-     * Стартовые пресеты для демонстрации гибкости триггеров на Global HyperOS 3/4.
-     */
-    fun createDefaultPresetRules(): List<IslandAutomationRule> {
+    /** Ready-made templates for the "Новое правило" sheet. */
+    fun createRuleTemplates(): List<IslandAutomationRule> {
         return listOf(
             // Пресет 1: Перехват OTP-кодов и кодов подтверждения из любых мессенджеров/SMS
             IslandAutomationRule(
@@ -3848,7 +3870,7 @@ private fun NewRuleSheet(
     onDismiss: () -> Unit,
     onCreate: (IslandAutomationRule?) -> Unit
 ) {
-    val presets = remember { IslandRuleRepository.createDefaultPresetRules() }
+    val presets = remember { IslandRuleRepository.createRuleTemplates() }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
