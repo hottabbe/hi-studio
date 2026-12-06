@@ -106,11 +106,16 @@ internal fun extractGroupsWithOtpFallback(
 
 internal fun sampleEventContext(trigger: TriggerConditionConfig, progressValue: Int): TriggerEventContext {
     val base = TriggerEventContext(trigger.sourceType)
+    val otpPreview = trigger.sourceType == TriggerSourceType.NOTIFICATION &&
+        (TemplateVariableEngine.looksLikeOtpRule("", trigger.keywordContains) ||
+            trigger.effectiveRegexFilters.any {
+                TemplateVariableEngine.looksLikeOtpRule(it.pattern, it.keywordContains)
+            })
     val sample = when (trigger.sourceType) {
         TriggerSourceType.NOTIFICATION -> if (trigger.onlyWithProgress) base.copy(
             appName = "Доставка", title = "Заказ #849", text = "Курьер прибудет через 7 минут",
             progress = progressValue.coerceIn(0, 100), isOngoing = true
-        ) else if (TemplateVariableEngine.looksLikeOtpRule(trigger.primaryRegexPattern, trigger.keywordContains)) base.copy(
+        ) else if (otpPreview) base.copy(
             packageName = "org.telegram.messenger", appName = "Telegram",
             title = "Ваш код входа: 482910", text = "Код входа в Telegram: 482910"
         ) else base.copy(

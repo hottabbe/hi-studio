@@ -56,6 +56,18 @@ class IslandRegexPipelineRegressionTest {
     )
 
     @Test
+    fun previewUsesOtpSampleWhenOnlyLaterFilterMentionsCode() {
+        val trigger = notification(filters = listOf(
+            filter("warning", "никому не сообщайте: (\\d{6})"),
+            filter("otp", "код[^\\d]+(\\d{6})")
+        ))
+
+        val preview = sampleEventContext(trigger, progressValue = 0)
+
+        assertEquals(listOf("482910"), preview.regexGroups.regexValues())
+    }
+
+    @Test
     fun generalStopWordIsCheckedBeforeGeneralKeyword() {
         val trigger = notification(
             keywords = "код",
