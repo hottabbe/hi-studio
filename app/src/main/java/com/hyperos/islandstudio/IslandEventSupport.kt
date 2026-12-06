@@ -91,18 +91,17 @@ internal fun TriggerEventContext.nativeTimerInfo(now: Long = System.currentTimeM
 }
 
 /**
- * Извлекает regex-группы и, если правило явно про OTP, включает встроенный
- * парсер кода. Это единая точка для реальных событий и превью/теста.
+ * Сохраняет встроенный разбор кода для старых правил с одиночным Regex.
  */
 internal fun extractGroupsWithOtpFallback(
     pattern: String,
     keywordFilter: String,
-    input: String
+    input: String,
+    groups: List<String> = TemplateVariableEngine.extractRegexGroups(pattern, input)
 ): List<String> {
-    val groups = TemplateVariableEngine.extractRegexGroups(pattern, input)
     if (groups.regexValues().isNotEmpty()) return groups
     if (!TemplateVariableEngine.looksLikeOtpRule(pattern, keywordFilter)) return groups
-    return TemplateVariableEngine.extractOtpCode(input)
+    return TemplateVariableEngine.extractOtpCode(input).ifEmpty { groups }
 }
 
 internal fun sampleEventContext(trigger: TriggerConditionConfig, progressValue: Int): TriggerEventContext {
@@ -111,7 +110,7 @@ internal fun sampleEventContext(trigger: TriggerConditionConfig, progressValue: 
         TriggerSourceType.NOTIFICATION -> if (trigger.onlyWithProgress) base.copy(
             appName = "Доставка", title = "Заказ #849", text = "Курьер прибудет через 7 минут",
             progress = progressValue.coerceIn(0, 100), isOngoing = true
-        ) else if (TemplateVariableEngine.looksLikeOtpRule(trigger.regexPattern, trigger.keywordContains)) base.copy(
+        ) else if (TemplateVariableEngine.looksLikeOtpRule(trigger.primaryRegexPattern, trigger.keywordContains)) base.copy(
             packageName = "org.telegram.messenger", appName = "Telegram",
             title = "Ваш код входа: 482910", text = "Код входа в Telegram: 482910"
         ) else base.copy(
@@ -143,9 +142,7 @@ internal fun sampleEventContext(trigger: TriggerConditionConfig, progressValue: 
     if (trigger.sourceType == TriggerSourceType.CUSTOM_TIMER) return sample
     val input = if (trigger.sourceType == TriggerSourceType.CLIPBOARD_MATCH) sample.clipboardText
         else "${sample.title}\n${sample.text}"
-    return sample.copy(regexGroups = extractGroupsWithOtpFallback(
-        trigger.regexPattern, trigger.keywordContains, input
-    ))
+    return sample.copy(regexGroups = evaluateRegexPipeline(trigger, input).groups)
 }
 
 internal fun recommendedVisual(source: TriggerSourceType): IslandVisualConfig = when (source) {

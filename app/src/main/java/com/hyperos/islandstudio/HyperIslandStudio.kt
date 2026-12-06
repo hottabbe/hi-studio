@@ -46,11 +46,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -64,6 +60,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -97,9 +95,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -117,6 +112,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -250,6 +246,29 @@ enum class CustomActionType(val label: String) {
 }
 
 /**
+ * Одно регулярное выражение в составе правила. Свои ключевые слова и стоп-слова
+ * позволяют держать несколько независимых сценариев в одном правиле.
+ */
+data class IslandRegexFilter(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "",
+    val pattern: String = "",
+    val keywordContains: String = "",
+    val spoilerBlockedWords: String = ""
+)
+
+/**
+ * Выбранные каналы уведомлений конкретного приложения. allChannels=true
+ * означает «любой канал, включая будущие»; пустой список при false —
+ * приложение выбрано, но ни один канал не разрешён.
+ */
+data class PackageChannelSelection(
+    val packageName: String,
+    val channelIds: List<String> = emptyList(),
+    val allChannels: Boolean = true
+)
+
+/**
  * Настройки фильтрации и условий срабатывания триггера.
  */
 data class TriggerConditionConfig(
@@ -257,10 +276,14 @@ data class TriggerConditionConfig(
     // Фильтры для NOTIFICATION:
     val packageFilter: String = "",            // Пакеты через запятую или пусто = любые
     val excludedPackages: String = "com.android.systemui",
-    val channelIdFilter: String = "",          // Фильтр по NotificationChannel ID
+    val channelIdFilter: String = "",          // Ручной фильтр по NotificationChannel ID
+    val packageChannelSelections: List<PackageChannelSelection> = emptyList(),
     val keywordContains: String = "",          // Ключевые слова (через запятую)
     val spoilerBlockedWords: String = "",      // Стоп-слова (анти-спойлер: не выводить в остров)
-    val regexPattern: String = "",             // Регулярное выражение для фильтрации и извлечения {regex_1}, {regex_2}
+    val applyGeneralKeywords: Boolean = true,  // Применять общий список слов
+    val applyGeneralStopWords: Boolean = true, // Применять общий список стоп-слов
+    val regexFilters: List<IslandRegexFilter> = emptyList(),
+    val regexPattern: String = "",             // Старый одиночный Regex; мигрирует в regexFilters
     val requireRegexMatch: Boolean = false,    // Срабатывать только если Regex совпал
     val onlyWithProgress: Boolean = false,     // Только уведомления с прогресс-баром
     val onlyOngoing: Boolean = false,          // Только постоянные (ongoing) уведомления
@@ -274,7 +297,17 @@ data class TriggerConditionConfig(
     val bluetoothDeviceNameFilter: String = "",
     // Фильтры для CUSTOM_TIMER:
     val timerDurationSeconds: Int = 300
-)
+) {
+    /** Все выражения с обратной совместимостью со старым одиночным полем. */
+    val effectiveRegexFilters: List<IslandRegexFilter>
+        get() = regexFilters.ifEmpty {
+            if (regexPattern.isBlank()) emptyList()
+            else listOf(IslandRegexFilter(id = LEGACY_REGEX_FILTER_ID, pattern = regexPattern))
+        }
+
+    val primaryRegexPattern: String
+        get() = effectiveRegexFilters.firstOrNull()?.pattern.orEmpty()
+}
 
 /**
  * Полная конфигурация визуального отображения и поведения системного Hyper Island (param_v2).
@@ -1901,9 +1934,33 @@ object IslandRuleRepository {
                     put("packageFilter", rule.trigger.packageFilter)
                     put("excludedPackages", rule.trigger.excludedPackages)
                     put("channelIdFilter", rule.trigger.channelIdFilter)
+                    put("packageChannelSelections", JSONArray().apply {
+                        rule.trigger.packageChannelSelections.forEach { selection ->
+                            put(JSONObject().apply {
+                                put("packageName", selection.packageName)
+                                put("channelIds", JSONArray(selection.channelIds))
+                                put("allChannels", selection.allChannels)
+                            })
+                        }
+                    })
                     put("keywordContains", rule.trigger.keywordContains)
                     put("spoilerBlockedWords", rule.trigger.spoilerBlockedWords)
-                    put("regexPattern", rule.trigger.regexPattern)
+                    put("applyGeneralKeywords", rule.trigger.applyGeneralKeywords)
+                    put("applyGeneralStopWords", rule.trigger.applyGeneralStopWords)
+                    put("regexFilters", JSONArray().apply {
+                        rule.trigger.effectiveRegexFilters.forEach { filter ->
+                            put(JSONObject().apply {
+                                put("id", filter.id)
+                                put("name", filter.name)
+                                put("pattern", filter.pattern)
+                                put("keywordContains", filter.keywordContains)
+                                put("spoilerBlockedWords", filter.spoilerBlockedWords)
+                            })
+                        }
+                    })
+                    // Старое поле остаётся для совместимости с предыдущими версиями.
+                    put("regexPattern", rule.trigger.effectiveRegexFilters.firstOrNull()?.pattern
+                        ?: rule.trigger.regexPattern)
                     put("requireRegexMatch", rule.trigger.requireRegexMatch)
                     put("onlyWithProgress", rule.trigger.onlyWithProgress)
                     put("onlyOngoing", rule.trigger.onlyOngoing)
@@ -1996,9 +2053,49 @@ object IslandRuleRepository {
                             packageFilter = t.optString("packageFilter"),
                             excludedPackages = t.optString("excludedPackages", "com.android.systemui"),
                             channelIdFilter = t.optString("channelIdFilter"),
+                            packageChannelSelections = t.optJSONArray("packageChannelSelections")?.let { arr ->
+                                buildList {
+                                    for (index in 0 until arr.length()) {
+                                        val item = arr.optJSONObject(index) ?: continue
+                                        val packageName = item.optString("packageName")
+                                        if (packageName.isBlank()) continue
+                                        val ids = item.optJSONArray("channelIds")?.let { channelArray ->
+                                            buildList {
+                                                for (channelIndex in 0 until channelArray.length()) {
+                                                    channelArray.optString(channelIndex)
+                                                        .takeIf(String::isNotBlank)?.let(::add)
+                                                }
+                                            }
+                                        }.orEmpty()
+                                        add(PackageChannelSelection(
+                                            packageName = packageName,
+                                            channelIds = ids.distinct(),
+                                            allChannels = item.optBoolean("allChannels", ids.isEmpty())
+                                        ))
+                                    }
+                                }
+                            }.orEmpty(),
                             keywordContains = t.optString("keywordContains"),
                             spoilerBlockedWords = t.optString("spoilerBlockedWords"),
-                            regexPattern = t.optString("regexPattern"),
+                            applyGeneralKeywords = t.optBoolean("applyGeneralKeywords", true),
+                            applyGeneralStopWords = t.optBoolean("applyGeneralStopWords", true),
+                            regexFilters = t.optJSONArray("regexFilters")?.let { arr ->
+                                buildList<IslandRegexFilter> {
+                                    for (index in 0 until arr.length()) {
+                                        val item = arr.optJSONObject(index) ?: continue
+                                        val id = item.optString("id")
+                                        add(IslandRegexFilter(
+                                            id = if (id.isBlank() || any { it.id == id }) UUID.randomUUID().toString() else id,
+                                            name = item.optString("name"),
+                                            pattern = item.optString("pattern"),
+                                            keywordContains = item.optString("keywordContains"),
+                                            spoilerBlockedWords = item.optString("spoilerBlockedWords")
+                                        ))
+                                    }
+                                }
+                            }.orEmpty(),
+                            regexPattern = if (t.optJSONArray("regexFilters")?.length() == 0) ""
+                                else t.optString("regexPattern"),
                             requireRegexMatch = t.optBoolean("requireRegexMatch"),
                             onlyWithProgress = t.optBoolean("onlyWithProgress"),
                             onlyOngoing = t.optBoolean("onlyOngoing"),
@@ -2236,7 +2333,13 @@ object TriggerEngine {
                     val allowed = cond.packageFilter.split(",").map { it.trim() }.filter { it.isNotEmpty() }
                     if (allowed.none { ctx.packageName.equals(it, ignoreCase = true) }) return null
                 }
-                // 3. Фильтр по каналу
+                // 3. Каналы, выбранные в карточке приложения
+                val channelSelection = cond.packageChannelSelections.firstOrNull {
+                    it.packageName.equals(ctx.packageName, ignoreCase = true)
+                }
+                if (channelSelection != null && !channelSelection.allChannels &&
+                    ctx.channelId !in channelSelection.channelIds) return null
+                // 3a. Старый ручной фильтр по каналу
                 if (cond.channelIdFilter.isNotBlank()) {
                     if (!ctx.channelId.contains(cond.channelIdFilter.trim(), ignoreCase = true)) return null
                 }
@@ -2245,31 +2348,10 @@ object TriggerEngine {
                 // 5. Только постоянные (ongoing)
                 if (cond.onlyOngoing && !ctx.isOngoing) return null
                 val combinedText = "${ctx.title}\n${ctx.text}\n${ctx.subText}\n${ctx.bigText}"
-                // 6. Стоп-слова (защита от спойлеров)
-                // Android's String.contains(ignoreCase=true) не сворачивает
-                // регистр кириллицы на всех прошивках: «Код» не находил «код».
-                // Приводим обе стороны к нижнему регистру с Locale.ROOT.
-                val lowerText = combinedText.lowercase(java.util.Locale.ROOT)
-                if (cond.spoilerBlockedWords.isNotBlank()) {
-                    val blocked = cond.spoilerBlockedWords.split(",").map { it.trim().lowercase(java.util.Locale.ROOT) }
-                        .filter { it.isNotEmpty() }
-                    if (blocked.any { lowerText.contains(it) }) return null
-                }
-                // 7. Ключевые слова
-                if (cond.keywordContains.isNotBlank()) {
-                    val keywords = cond.keywordContains.split(",").map { it.trim().lowercase(java.util.Locale.ROOT) }
-                        .filter { it.isNotEmpty() }
-                    if (keywords.none { lowerText.contains(it) }) return null
-                }
-                // 8. Регулярное выражение и группы захвата
-                // Пользовательский regex может не совпасть из-за различий ICU/Java
-                // или потому что в старом правиле потерялся шаблон. Для правил
-                // про OTP включаем встроенное извлечение кода, как это делает
-                // системный остров: код важнее, чем точная копия regex.
-                val groups = extractGroupsWithOtpFallback(cond.regexPattern, cond.keywordContains, combinedText)
-                if (cond.requireRegexMatch && cond.regexPattern.isNotBlank() && TemplateVariableEngine.regexValues(groups).isEmpty()) return null
+                val pipeline = evaluateRegexPipeline(cond, combinedText)
+                if (pipeline.generalRejection != null || (cond.requireRegexMatch && !pipeline.matched)) return null
 
-                return ctx.copy(regexGroups = groups)
+                return ctx.copy(regexGroups = pipeline.groups)
             }
 
             TriggerSourceType.BATTERY_CHARGING -> {
@@ -2289,9 +2371,9 @@ object TriggerEngine {
             }
 
             TriggerSourceType.CLIPBOARD_MATCH -> {
-                val groups = TemplateVariableEngine.extractRegexGroups(cond.regexPattern, ctx.clipboardText)
-                if (cond.requireRegexMatch && cond.regexPattern.isNotBlank() && groups.isEmpty()) return null
-                return ctx.copy(regexGroups = groups)
+                val pipeline = evaluateRegexPipeline(cond, ctx.clipboardText)
+                if (cond.requireRegexMatch && cond.effectiveRegexFilters.isNotEmpty() && !pipeline.matched) return null
+                return ctx.copy(regexGroups = pipeline.groups)
             }
 
             else -> return ctx
@@ -2424,16 +2506,20 @@ class HyperIslandNotificationService : NotificationListenerService() {
 
     override fun onCreate() {
         super.onCreate()
+        IslandNotificationChannelStore.attach(this)
         registerSystemTriggers()
     }
 
     override fun onDestroy() {
+        IslandNotificationChannelStore.detach(this)
         unregisterSystemTriggers()
         super.onDestroy()
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        val ranking = currentRanking
+        activeNotifications.orEmpty().forEach { IslandNotificationChannelStore.remember(it, ranking) }
         IslandFileLog.record(this, "listener_connected")
     }
 
@@ -2446,8 +2532,9 @@ class HyperIslandNotificationService : NotificationListenerService() {
 
     private val appMetaCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Icon?>>()
 
-    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+    override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
         if (sbn == null) return
+        IslandNotificationChannelStore.remember(sbn, rankingMap)
         if (!IslandPreferences.settings.value.enabled) return
         val callbackElapsed = android.os.SystemClock.elapsedRealtime()
         val postAgeMs = (System.currentTimeMillis() - sbn.postTime).coerceAtLeast(0)
@@ -2693,7 +2780,7 @@ class HyperIslandActionReceiver : BroadcastReceiver() {
                 val clipValue = intent.getStringExtra(HyperIslandPayloadBuilder.EXTRA_CLIPBOARD_TEXT) ?: ""
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("HyperIsland", clipValue))
-                Toast.makeText(context, tr("Скопировано: $clipValue"), Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, tr("Скопировано: ") + clipValue, Toast.LENGTH_SHORT).show()
                 if (notifId != 0) nm.cancel(notifId)
             }
             CustomActionType.OPEN_SOURCE_APP -> {
@@ -2867,7 +2954,7 @@ fun HyperIslandStudioScreen() {
                     rules = rules,
                     onSelectForEdit = ::openRule,
                     onCreateNew = { template ->
-                        saveAndOpen(template ?: IslandAutomationRule(name = "Правило #${rules.size + 1}"))
+                        saveAndOpen(template ?: IslandAutomationRule(name = tr("Правило #") + (rules.size + 1)))
                     },
                     onDuplicate = { rule ->
                         saveAndOpen(rule.copy(id = UUID.randomUUID().toString(), name = "${rule.name} (${tr("Копия")})"))
@@ -2922,7 +3009,7 @@ private fun testIsland(context: Context, rule: IslandAutomationRule) {
     }
     IslandRuleRepository.appendLog(IslandEventLog(
         timestamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date()),
-        ruleName = "[ТЕСТ] ${rule.name}",
+        ruleName = tr("[ТЕСТ] ") + rule.name,
         triggerType = rule.trigger.sourceType.title,
         summary = if (rule.visual.hideOnLockscreen) "Защищённое уведомление" else "${event.title} | ${event.text}",
         generatedJson = if (rule.visual.hideOnLockscreen) "" else json
@@ -2996,8 +3083,7 @@ private fun IslandPreviewText(
 private fun LiveIslandPreviewCard(
     visual: IslandVisualConfig,
     trigger: TriggerConditionConfig,
-    page: IslandPreviewPage,
-    onPageChange: (IslandPreviewPage) -> Unit,
+    previewPager: androidx.compose.foundation.pager.PagerState,
     activeSlot: IslandEditorField?,
     onVisualChange: (IslandVisualConfig) -> Unit,
     onEdit: (IslandEditorField) -> Unit
@@ -3078,6 +3164,8 @@ private fun LiveIslandPreviewCard(
         ((sampleCtx.progressPercent() ?: 0) / 100f).coerceIn(0f, 1f),
         animationSpec = tween(450), label = "Прогресс острова"
     )
+    val page = IslandPreviewPage.entries[previewPager.currentPage]
+    val previewScope = rememberCoroutineScope()
 
     HyperOsCard(Modifier.fillMaxWidth()) {
         Column(
@@ -3098,14 +3186,17 @@ private fun LiveIslandPreviewCard(
             }
 
             CompositionLocalProvider(LocalStageSlots provides (showSlots to activeSlot)) {
-            AnimatedContent(page, contentAlignment = Alignment.Center,
-                transitionSpec = {
-                    (fadeIn(tween(160)) togetherWith fadeOut(tween(100))).using(
-                        SizeTransform(clip = false) { _, _ ->
-                            spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow)
-                        }
-                    )
-                }, label = "Island preview") { shownPage ->
+            HorizontalPager(
+                state = previewPager,
+                modifier = Modifier.fillMaxWidth().animateContentSize(
+                    spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow),
+                    alignment = Alignment.Center
+                ),
+                pageSpacing = 12.dp,
+                verticalAlignment = Alignment.CenterVertically
+            ) { pageIndex ->
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val shownPage = IslandPreviewPage.entries[pageIndex]
             if (shownPage == IslandPreviewPage.SMALL) {
                 if (visual.smallIslandIconSource == IslandIconSource.NONE) {
                     Text("В малом острове нет иконки", style = MaterialTheme.typography.bodySmall,
@@ -3223,7 +3314,7 @@ private fun LiveIslandPreviewCard(
                     val first = TemplateVariableEngine.render(focusOptions.primaryTemplate, sampleCtx).trim()
                     val second = TemplateVariableEngine.render(focusOptions.secondaryTemplate, sampleCtx).trim()
                     val block = when (focusOptions.accessory) {
-                        FocusCardAccessory.STAGES -> sampleCtx.progressPercent()?.let { "$it% · Этапов: ${focusOptions.stageCount}" }.orEmpty()
+                        FocusCardAccessory.STAGES -> sampleCtx.progressPercent()?.let { "$it%" + tr(" · Этапов: ") + focusOptions.stageCount }.orEmpty()
                         FocusCardAccessory.COMPARISON -> if (first.isNotEmpty() && second.isNotEmpty()) "$first · $second" else ""
                         FocusCardAccessory.CALLOUT -> if (first.isNotEmpty()) listOf(first, second).filter(String::isNotEmpty).joinToString(" · ") else ""
                         FocusCardAccessory.STANDARD -> ""
@@ -3245,8 +3336,11 @@ private fun LiveIslandPreviewCard(
             }
             }
             }
+            }
             StudioSegments(IslandPreviewPage.entries, page, IslandPreviewPage::label,
-                Modifier.padding(top = 8.dp), onPageChange)
+                Modifier.padding(top = 8.dp)) { target ->
+                previewScope.launch { previewPager.animateScrollToPage(target.ordinal) }
+            }
         }
     }
 }
@@ -3254,8 +3348,6 @@ private fun LiveIslandPreviewCard(
 private enum class IslandPreviewPage(val label: String) {
     SMALL("Малый"), ISLAND("Большой"), CARD("Карточка")
 }
-
-private data class UserApp(val label: String, val packageName: String, val icon: Drawable?)
 
 private fun sourceName(source: TriggerSourceType): String = when (source) {
     TriggerSourceType.NOTIFICATION -> "Уведомление"
@@ -3318,7 +3410,7 @@ private fun EditorSection(
 }
 
 @Composable
-private fun SettingToggle(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SettingToggle(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium)
@@ -3332,46 +3424,36 @@ private fun SettingToggle(title: String, subtitle: String, checked: Boolean, onC
 @Composable
 private fun PackagePickerField(
     value: String,
-    onValueChange: (String) -> Unit,
+    channelSelections: List<PackageChannelSelection>,
+    onSelectionChange: (Set<String>, Map<String, PackageChannelSelection>) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     var pickerOpen by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    val selected = remember(value) { value.split(',').map(String::trim).filter(String::isNotEmpty).toSet() }
-    var apps by remember(context) { mutableStateOf<List<UserApp>?>(null) }
-    LaunchedEffect(pickerOpen) {
-        if (!pickerOpen || apps != null) return@LaunchedEffect
-        apps = withContext(Dispatchers.IO) {
-        @Suppress("DEPRECATION")
-        context.packageManager.getInstalledApplications(0)
-            .mapNotNull { resolve ->
-                val packageName = resolve.packageName ?: return@mapNotNull null
-                UserApp(
-                    label = runCatching { context.packageManager.getApplicationLabel(resolve).toString() }
-                        .getOrDefault(packageName).ifBlank { packageName },
-                    packageName = packageName,
-                    icon = runCatching { context.packageManager.getApplicationIcon(resolve) }.getOrNull()
-                )
-            }
-            .distinctBy { it.packageName }
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
-        }
+    val selected = remember(value) {
+        value.split(',').map(String::trim).filter(String::isNotEmpty).toSet()
     }
-    val filtered = remember(apps, query) {
-        val loaded = apps.orEmpty()
-        if (query.isBlank()) loaded else loaded.filter {
-            it.label.contains(query, true) || it.packageName.contains(query, true)
-        }
+    val selections = remember(channelSelections) {
+        channelSelections.associateBy { it.packageName.lowercase(java.util.Locale.ROOT) }
+    }
+    fun selectionFor(pkg: String): PackageChannelSelection? =
+        selections[pkg.lowercase(java.util.Locale.ROOT)]
+
+    fun commit(next: Set<String>, nextSelections: Map<String, PackageChannelSelection>) {
+        onSelectionChange(next, nextSelections)
     }
 
     HyperOsButton(onClick = { pickerOpen = true }, modifier = modifier.fillMaxWidth()) {
         Icon(Icons.Default.Apps, contentDescription = null)
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
-            Text("Выбрать приложения", fontWeight = FontWeight.Medium)
+            Text("Выбрать приложения и каналы", fontWeight = FontWeight.Medium)
+            val partial = selected.count { selectionFor(it)?.allChannels == false }
             Text(
-                if (selected.isEmpty()) "Все приложения" else "Выбрано: ${selected.size}",
+                when {
+                    selected.isEmpty() -> "Любое приложение · все каналы"
+                    partial == 0 -> "${tr("Выбрано приложений: ")}${selected.size}${tr(" · все каналы")}"
+                    else -> "${tr("Приложений: ")}${selected.size}${tr(" · свои каналы: ")}$partial"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -3379,68 +3461,33 @@ private fun PackagePickerField(
         Icon(Icons.Default.ChevronRight, contentDescription = null)
     }
     if (selected.isNotEmpty()) {
-        val names = selected.associateWith { pkg -> apps?.firstOrNull { it.packageName == pkg }?.label ?: pkg }
-        FlowRowChips(selected.toList(), { names[it] ?: it }) { pkg ->
-            onValueChange(selected.minus(pkg).joinToString(","))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            selected.forEach { pkg ->
+                val selection = selectionFor(pkg)
+                val detail = when {
+                    selection == null || selection.allChannels -> tr("все каналы")
+                    selection.channelIds.isEmpty() -> tr("без каналов")
+                    else -> "${tr("каналы: ")}${selection.channelIds.size}"
+                }
+                InputChip(
+                    selected = true,
+                    onClick = { commit(selected - pkg, selections - pkg) },
+                    label = { Text("$pkg · $detail", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    trailingIcon = { Icon(Icons.Default.Close, tr("Убрать приложение"), Modifier.size(16.dp)) }
+                )
+            }
         }
     }
     if (pickerOpen) {
-        HyperOsDialog(
-            onDismissRequest = { pickerOpen = false },
-            title = { Text("Приложения для правила") },
-            text = {
-                Column {
-                    HyperOsTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Default.Search, null) },
-                        placeholder = { Text("Поиск приложения") }
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = selected.isEmpty(), onCheckedChange = {
-                            if (it) onValueChange("")
-                        })
-                        Text("Любое приложение")
-                    }
-                    HorizontalDivider()
-                    if (apps == null) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 12.dp))
-                        Text("Загружаем приложения…", style = MaterialTheme.typography.bodySmall)
-                    }
-                    LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                        items(filtered, key = { it.packageName }) { app ->
-                            val checked = app.packageName in selected
-                            Row(
-                                Modifier.fillMaxWidth().clickable {
-                                    val next = if (checked) selected - app.packageName else selected + app.packageName
-                                    onValueChange(next.joinToString(","))
-                                }.padding(vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (app.icon != null) {
-                                    AndroidAppIcon(app.icon)
-                                    Spacer(Modifier.width(12.dp))
-                                }
-                                Column(Modifier.weight(1f)) {
-                                    Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(app.packageName, style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Checkbox(checked = checked, onCheckedChange = { isChecked ->
-                                    val next = if (isChecked) selected + app.packageName else selected - app.packageName
-                                    onValueChange(next.joinToString(","))
-                                })
-                            }
-                        }
-                    }
-                }
+        PackageChannelPickerSheet(
+            selectedPackages = selected,
+            selections = selections,
+            onApply = { packages, channels ->
+                pickerOpen = false
+                commit(packages, channels)
             },
-            confirmButton = { TextButton(onClick = { pickerOpen = false }) { Text("Готово") } },
-            dismissButton = {
-                TextButton(onClick = { onValueChange(""); pickerOpen = false }) { Text("Сбросить") }
-            }
+            onDismiss = { pickerOpen = false }
         )
     }
 }
@@ -3520,7 +3567,7 @@ internal fun colorName(hex: String): String = when (hex.uppercase()) {
 }
 
 internal fun TriggerConditionConfig.hasTemplateToken(token: String): Boolean = when (token) {
-    "{regex_1}", "{regex_2}" -> sourceType.providesRegex && regexPattern.isNotBlank()
+    "{regex_1}", "{regex_2}" -> sourceType.providesRegex && effectiveRegexFilters.any { it.pattern.isNotBlank() }
     "{progress_pct}", "{progress}" -> sourceType.providesProgress
     "{channel}", "{bigtext}", "{subtext}", "{pkg}" -> sourceType == TriggerSourceType.NOTIFICATION
     "{battery_pct}", "{charging_status}", "{battery_temp}" -> sourceType == TriggerSourceType.BATTERY_CHARGING
@@ -3900,26 +3947,47 @@ fun IslandVisualConstructorTab(
     val context = LocalContext.current
     val liveSupported = remember(context) { LiveUpdates.isSupported(context) }
     val mode = rule.visual.editorMode(liveSupported)
-    var previewPage by rememberSaveable(rule.id) { mutableStateOf(IslandPreviewPage.ISLAND) }
-    var tab by rememberSaveable(rule.id) { mutableStateOf(RuleEditorTab.APPEARANCE) }
     var slot by rememberSaveable(rule.id) { mutableStateOf<IslandEditorField?>(null) }
+    val previewPager = rememberPagerState(initialPage = IslandPreviewPage.ISLAND.ordinal) {
+        IslandPreviewPage.entries.size
+    }
+    val settingsPager = rememberPagerState { RuleEditorTab.entries.size }
+    val previewPage = IslandPreviewPage.entries[previewPager.currentPage]
+    val tab = RuleEditorTab.entries[settingsPager.currentPage]
+    val settingsScope = rememberCoroutineScope()
+    val settingsState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val updateVisual: (IslandVisualConfig) -> Unit = { onRuleChanged(rule.copy(visual = it)) }
     val updateRegex: (String) -> Unit = { pattern ->
-        onRuleChanged(rule.copy(trigger = rule.trigger.copy(regexPattern = pattern)))
+        val filters = rule.trigger.effectiveRegexFilters
+        val updated = if (filters.isEmpty()) listOf(IslandRegexFilter(pattern = pattern))
+        else filters.mapIndexed { index, filter -> if (index == 0) filter.copy(pattern = pattern) else filter }
+        onRuleChanged(rule.copy(trigger = rule.trigger.copy(
+            regexFilters = updated,
+            regexPattern = pattern
+        )))
     }
     CompositionLocalProvider(LocalRegexPatternUpdater provides updateRegex) {
     Column(Modifier.fillMaxSize()) {
         if (mode == IslandEditorMode.FOCUS) {
             Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
-                LiveIslandPreviewCard(rule.visual, rule.trigger, previewPage, { previewPage = it },
+                LiveIslandPreviewCard(rule.visual, rule.trigger, previewPager,
                     slot, updateVisual) { slot = it }
             }
         }
         StudioSegments(RuleEditorTab.entries, tab, RuleEditorTab::label,
-            Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { tab = it }
-        val stateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-        stateHolder.SaveableStateProvider(tab.name) {
-            IslandRuleSettings(rule, mode, previewPage, tab, { slot = it }, onRuleChanged, Modifier.weight(1f))
+            Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { target ->
+            settingsScope.launch { settingsPager.animateScrollToPage(target.ordinal) }
+        }
+        HorizontalPager(
+            state = settingsPager,
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).animateContentSize(),
+            pageSpacing = 16.dp
+        ) { pageIndex ->
+            val pageTab = RuleEditorTab.entries[pageIndex]
+            settingsState.SaveableStateProvider(pageTab.name) {
+                IslandRuleSettings(rule, mode, previewPage, pageTab, { slot = it }, onRuleChanged,
+                    Modifier.fillMaxWidth())
+            }
         }
     }
     val activeSlot = slot
@@ -4068,57 +4136,61 @@ private fun TriggerSettings(rule: IslandAutomationRule, onRuleChanged: (IslandAu
                 if (trig.sourceType == TriggerSourceType.NOTIFICATION) {
                     PackagePickerField(
                         value = trig.packageFilter,
-                        onValueChange = { onRuleChanged(rule.copy(trigger = trig.copy(packageFilter = it))) }
+                        channelSelections = trig.packageChannelSelections,
+                        onSelectionChange = { packages, channels ->
+                            onRuleChanged(rule.copy(trigger = trig.copy(
+                                packageFilter = packages.joinToString(","),
+                                packageChannelSelections = channels.values.toList()
+                            )))
+                        }
                     )
-                    HyperOsTextField(
-                        value = trig.keywordContains,
-                        onValueChange = { onRuleChanged(rule.copy(trigger = trig.copy(keywordContains = it))) },
-                        label = { Text("Слова в уведомлении (необязательно)") },
-                        placeholder = { Text("код, заказ, доставка") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+
+                    SettingToggle(
+                        "Применять общие слова в уведомлении",
+                        "Проверять текст до списка регулярных выражений",
+                        trig.applyGeneralKeywords
+                    ) { onRuleChanged(rule.copy(trigger = trig.copy(applyGeneralKeywords = it))) }
+                    if (trig.applyGeneralKeywords) {
+                        HyperOsTextField(
+                            value = trig.keywordContains,
+                            onValueChange = { onRuleChanged(rule.copy(trigger = trig.copy(keywordContains = it))) },
+                            label = { Text("Слова в уведомлении (необязательно)") },
+                            placeholder = { Text("код, заказ, доставка") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    SettingToggle(
+                        "Применять общие стоп-слова",
+                        "Отклонять уведомление до проверки выражений",
+                        trig.applyGeneralStopWords
+                    ) { onRuleChanged(rule.copy(trigger = trig.copy(applyGeneralStopWords = it))) }
+                    if (trig.applyGeneralStopWords) {
+                        HyperOsTextField(
+                            value = trig.spoilerBlockedWords,
+                            onValueChange = { onRuleChanged(rule.copy(trigger = trig.copy(spoilerBlockedWords = it))) },
+                            label = { Text("Общие стоп-слова (необязательно)") },
+                            placeholder = { Text("реклама, акция, спам") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     NotificationFilterPresets(trig) { onRuleChanged(rule.copy(trigger = it)) }
+                    RegexFiltersEditor(trig) { onRuleChanged(rule.copy(trigger = it)) }
                     TextButton(onClick = { showExtraFilters = !showExtraFilters }) {
                         Icon(if (showExtraFilters) Icons.Default.ExpandLess else Icons.Default.Tune, null)
                         Spacer(Modifier.width(6.dp))
-                        Text(if (showExtraFilters) "Скрыть фильтры" else "Фильтры")
+                        Text(if (showExtraFilters) "Скрыть фильтры" else "Дополнительные фильтры")
                     }
                     AnimatedVisibility(showExtraFilters) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     HyperOsTextField(
                         value = trig.channelIdFilter,
                         onValueChange = { onRuleChanged(rule.copy(trigger = trig.copy(channelIdFilter = it))) },
-                        label = { Text("Канал уведомлений") },
+                        label = { Text("Ручной фильтр по channelId") },
+                        placeholder = { Text("messages, promo…") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
-                    HyperOsTextField(
-                        value = trig.spoilerBlockedWords,
-                        onValueChange = { onRuleChanged(rule.copy(trigger = trig.copy(spoilerBlockedWords = it))) },
-                        label = { Text("Стоп-слова / Анти-спойлер (игнорировать)") },
-                        placeholder = { Text("реклама, акция, спам") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    HyperOsTextField(
-                        value = trig.regexPattern,
-                        onValueChange = { onRuleChanged(rule.copy(trigger = trig.copy(regexPattern = it))) },
-                        label = { Text("Регулярное выражение (группы доступны как {regex_1}, {regex_2})") },
-                        placeholder = { Text("\\b(\\d{4,8})\\b") },
-                        modifier = Modifier.fillMaxWidth(),
-                        isError = TemplateVariableEngine.regexError(trig.regexPattern) != null
-                    )
-                    TemplateVariableEngine.regexError(trig.regexPattern)?.let { message ->
-                        Text("Ошибка regex: $message", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                    }
-                    if (trig.regexPattern.isNotBlank()) RegexSampleTester(trig)
-
-                    if (trig.regexPattern.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = trig.requireRegexMatch,
-                            onCheckedChange = { onRuleChanged(rule.copy(trigger = trig.copy(requireRegexMatch = it))) }
-                        )
-                        Text("Срабатывать только при совпадении Regex", fontSize = 13.sp)
-                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
                             checked = trig.onlyWithProgress,
@@ -4143,7 +4215,6 @@ private fun TriggerSettings(rule: IslandAutomationRule, onRuleChanged: (IslandAu
                         }
                     }
                 }
-
                 if (trig.sourceType == TriggerSourceType.BATTERY_CHARGING) {
                     SettingToggle("При подключении питания", "Показывать процесс зарядки", trig.triggerOnChargingStart) {
                         onRuleChanged(rule.copy(trigger = trig.copy(triggerOnChargingStart = it)))
@@ -4164,17 +4235,7 @@ private fun TriggerSettings(rule: IslandAutomationRule, onRuleChanged: (IslandAu
                 }
 
                 if (trig.sourceType == TriggerSourceType.CLIPBOARD_MATCH) {
-                    HyperOsTextField(
-                        value = trig.regexPattern,
-                        onValueChange = { onRuleChanged(rule.copy(trigger = trig.copy(regexPattern = it))) },
-                        label = { Text("Regex для текста буфера обмена ({regex_1})") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (trig.regexPattern.isNotBlank()) RegexSampleTester(trig)
-                    if (trig.regexPattern.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(trig.requireRegexMatch, { onRuleChanged(rule.copy(trigger = trig.copy(requireRegexMatch = it))) })
-                        Text("Только при совпадении Regex", fontSize = 13.sp)
-                    }
+                    RegexFiltersEditor(trig) { onRuleChanged(rule.copy(trigger = it)) }
                 }
                 if (trig.sourceType == TriggerSourceType.CUSTOM_TIMER) {
                     HyperOsTextField(
@@ -4202,8 +4263,17 @@ private fun NotificationFilterPresets(trigger: TriggerConditionConfig, onChange:
     Text("Быстрые фильтры", style = MaterialTheme.typography.titleSmall)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         presets.forEach { (label, pattern, icon) ->
-            FilterChip(trigger.regexPattern == pattern && trigger.requireRegexMatch,
-                { onChange(trigger.copy(regexPattern = pattern, requireRegexMatch = true)) },
+            FilterChip(trigger.effectiveRegexFilters.any { it.pattern == pattern } && trigger.requireRegexMatch,
+                {
+                    val current = trigger.effectiveRegexFilters
+                    val next = if (current.any { it.pattern == pattern }) current
+                    else current + IslandRegexFilter(name = label, pattern = pattern)
+                    onChange(trigger.copy(
+                        regexFilters = next,
+                        regexPattern = next.firstOrNull()?.pattern.orEmpty(),
+                        requireRegexMatch = true
+                    ))
+                },
                 label = { Text(label) }, leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) }, border = null)
         }
         FilterChip(trigger.onlyWithProgress, { onChange(trigger.copy(onlyWithProgress = !trigger.onlyWithProgress)) },
@@ -4212,42 +4282,6 @@ private fun NotificationFilterPresets(trigger: TriggerConditionConfig, onChange:
         FilterChip(!trigger.requireRegexMatch && !trigger.onlyWithProgress,
             { onChange(trigger.copy(requireRegexMatch = false, onlyWithProgress = false)) },
             label = { Text("Без проверки формата") }, border = null)
-    }
-}
-
-@Composable
-private fun RegexSampleTester(trigger: TriggerConditionConfig) {
-    var edited by rememberSaveable { mutableStateOf<String?>(null) }
-    val defaultText = when (trigger.regexPattern) {
-        "(?:заказ|order)[^\\d]*(\\d+)" -> "Заказ #849"
-        "\\b([A-Z]{2}\\d{9}[A-Z]{2})\\b" -> "Трек-номер: RR123456789CN"
-        else -> "Код: 482910"
-    }
-    val sample = edited ?: tr(defaultText)
-    val groups by produceState<List<String>?>(null, trigger.regexPattern, sample) {
-        value = null
-        delay(180)
-        value = withContext(Dispatchers.Default) { TemplateVariableEngine.extractRegexGroups(trigger.regexPattern, sample) }
-    }
-    HyperOsTextField(sample, { edited = it.take(240) }, label = { Text("Текст для проверки") },
-        modifier = Modifier.fillMaxWidth())
-    val result = groups ?: return
-    val group = result.drop(1).firstOrNull(String::isNotEmpty) ?: result.firstOrNull().orEmpty()
-    val start = if (group.isEmpty()) -1 else sample.indexOf(group)
-    if (start >= 0) {
-        val colors = MaterialTheme.colorScheme
-        Text(buildAnnotatedString {
-            append(sample.substring(0, start))
-            withStyle(SpanStyle(background = colors.tertiaryContainer, color = colors.onTertiaryContainer,
-                fontWeight = FontWeight.Bold)) { append(group) }
-            append(sample.substring(start + group.length))
-        }, style = MaterialTheme.typography.bodySmall)
-        val captured = result.regexValues()
-        if (captured.isNotEmpty()) Text("${tr("Совпадения")}: ${captured.joinToString(" · ")}",
-            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-    } else {
-        Text("На тестовом тексте совпадений нет", style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

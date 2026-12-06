@@ -47,7 +47,7 @@ internal fun InlineTemplateEditor(
     placeholder: String? = null,
     trigger: TriggerConditionConfig
 ) {
-    val available = remember(trigger.sourceType, trigger.regexPattern) {
+    val available = remember(trigger.sourceType, trigger.regexFilters, trigger.regexPattern) {
         islandTokenCatalog.filter { trigger.hasTemplateToken(it.token) }
     }
     val blocks = remember(value) { parseTemplateBlocks(value) }
@@ -183,18 +183,22 @@ internal fun InlineTemplateEditor(
         val activeToken = activeBlock?.takeIf { it.variable }?.value
         val regexUpdater = LocalRegexPatternUpdater.current
         if ((activeToken == "{regex_1}" || activeToken == "{regex_2}") && regexUpdater != null) {
-            val regexError = TemplateVariableEngine.regexError(trigger.regexPattern)
+            val filters = trigger.effectiveRegexFilters
+            val primary = filters.firstOrNull()?.pattern.orEmpty()
+            val regexError = TemplateVariableEngine.regexError(primary)
             HyperOsTextField(
-                value = trigger.regexPattern,
+                value = primary,
                 onValueChange = regexUpdater,
-                label = { Text("Regex для $activeToken") },
+                label = { Text("${tr("Regex для")} $activeToken") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 isError = regexError != null
             )
             Text(
-                regexError?.let { "Ошибка regex: $it" }
-                    ?: "Это выражение используется блоками {regex_1} и {regex_2}.",
+                regexError?.let { "${tr("Ошибка regex: ")}$it" }
+                    ?: if (filters.size > 1)
+                        tr("Здесь редактируется первое выражение; остальные — на вкладке «Триггер».")
+                    else "Это выражение используется блоками {regex_1} и {regex_2}.",
                 style = MaterialTheme.typography.bodySmall,
                 color = if (regexError != null) MaterialTheme.colorScheme.error
                 else MaterialTheme.colorScheme.onSurfaceVariant
