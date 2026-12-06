@@ -82,7 +82,7 @@ Each expression has its own **Words in the notification** and **Stop words**. Wh
 
 **Sample text** runs the same pipeline as the rule and shows the result for every expression: matched, no match, skipped by words or a stop word, empty, or invalid. The sample is not saved into the rule.
 
-Older rules with a single `regexPattern` keep working: on load it becomes a `legacy-regex` filter and participates in the same order. Those rules also keep the built-in OTP code fallback when the normal expression does not match. Export writes both `regexFilters` and the first pattern to `regexPattern` for compatibility with older versions; on import the `regexFilters` array takes precedence.
+Older rules with a single `regexPattern` keep working: on load it becomes a `legacy-regex` filter and participates in the same order. Those rules also keep the built-in OTP code fallback when the normal expression does not match or yields no capture groups. Export writes both `regexFilters` and the first pattern to `regexPattern` for compatibility with older versions; on import the `regexFilters` array takes precedence.
 
 ## Privacy, logs, and backups
 
