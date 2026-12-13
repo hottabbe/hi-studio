@@ -15,7 +15,8 @@ import java.util.concurrent.Executors
 internal data class IslandSettings(
     val enabled: Boolean = true,
     val fileLogging: Boolean = false,
-    val language: AppLanguage = AppLanguage.SYSTEM
+    val language: AppLanguage = AppLanguage.SYSTEM,
+    val ongoingNotification: StudioNotificationConfig = StudioNotificationConfig()
 )
 
 internal object IslandPreferences {
@@ -28,13 +29,17 @@ internal object IslandPreferences {
             it.persisted == prefs.getString("app_language", AppLanguage.SYSTEM.persisted)
         } ?: AppLanguage.SYSTEM
         state.value = IslandSettings(
-            prefs.getBoolean("enabled", true), prefs.getBoolean("fileLogging", false), language
+            prefs.getBoolean("enabled", true), prefs.getBoolean("fileLogging", false), language,
+            StudioNotificationConfig.fromJson(runCatching {
+                prefs.getString("ongoing_notification", null)?.let(::JSONObject)
+            }.getOrNull())
         )
     }
 
     fun write(editor: SharedPreferences.Editor, updated: IslandSettings) = editor
         .putBoolean("enabled", updated.enabled).putBoolean("fileLogging", updated.fileLogging)
         .putString("app_language", updated.language.persisted)
+        .putString("ongoing_notification", updated.ongoingNotification.toJson().toString())
 
     /** True when the user already has any persisted app setting. */
     fun hasStored(context: Context): Boolean {
@@ -53,8 +58,8 @@ internal object IslandPreferences {
         if (previous == updated) return
         if (previous.fileLogging && !updated.fileLogging) IslandFileLog.record(context, "file_logging_disabled")
         if (persist) write(context.getSharedPreferences(ISLAND_PREFS_NAME, Context.MODE_PRIVATE).edit(), updated).apply()
-        state.value = updated
         if (previous.language != updated.language) refreshActiveLocale(context)
+        state.value = updated
         if (previous.enabled != updated.enabled) {
             if (updated.enabled) IslandKeepAliveService.start(context)
             else {

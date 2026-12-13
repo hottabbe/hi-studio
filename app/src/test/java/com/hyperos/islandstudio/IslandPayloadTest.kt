@@ -35,6 +35,22 @@ class IslandPayloadTest {
             .getJSONObject("param_v2")
 
     @Test
+    fun aodCanUseAppIconOrHideItsTextWithoutChangingTicker() {
+        val event = TriggerEventContext(TriggerSourceType.NOTIFICATION, title = "Заголовок")
+        val visual = IslandVisualConfig(aodTitleTemplate = "AOD: {title}")
+        val legacy = payload(visual, event)
+        val appIcon = payload(visual.copy(aodMode = IslandAodMode.APP_ICON), event)
+        val hidden = payload(visual.copy(aodMode = IslandAodMode.OFF), event)
+
+        assertEquals("miui.focus.pic_aod", legacy.getString("aodPic"))
+        assertEquals("AOD: Заголовок", appIcon.getString("aodTitle"))
+        assertFalse(appIcon.has("aodPic"))
+        assertFalse(hidden.has("aodTitle"))
+        assertFalse(hidden.has("aodPic"))
+        assertEquals(legacy.getString("ticker"), hidden.getString("ticker"))
+    }
+
+    @Test
     fun legacyOtpShowsCodeWithoutClockRegardlessOfButtonAction() {
         for (action in listOf(CustomActionType.COPY_REGEX_GROUP_1, CustomActionType.OPEN_SOURCE_APP)) {
             val visual = IslandVisualConfig(

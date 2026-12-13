@@ -32,6 +32,39 @@ class IslandBackupCompatibilityTest {
         IslandRuleRepository.parseBackup(backupJson(trigger)).rules.single()
 
     @Test
+    fun notificationTilesRoundtripIncludingUnusedSecondRowAndEmptyFirstRow() {
+        val config = StudioNotificationConfig(
+            layout = StudioNotificationLayout.ONE_ROW,
+            rows = listOf(emptyList(), listOf(StudioNotificationTile(StudioTileMetric.CLOCK, 4, 0xFFFFC107.toInt()))),
+            liveUpdate = true
+        )
+        val backup = IslandRuleRepository.Backup(emptyList(), IslandSettings(ongoingNotification = config))
+        val restored = IslandRuleRepository.parseBackup(IslandRuleRepository.encodeBackup(backup))
+
+        assertEquals(config, restored.settings.ongoingNotification)
+        assertEquals(listOf(emptyList<StudioNotificationTile>()), restored.settings.ongoingNotification.visibleRows)
+    }
+
+    @Test
+    fun legacyBackupsKeepStandardNotificationAndImportedRowsCannotExceedFourColumns() {
+        val backup = JSONObject(backupJson(JSONObject()))
+        assertEquals(StudioNotificationConfig(), IslandRuleRepository.parseBackup(backup.toString()).settings.ongoingNotification)
+
+        backup.getJSONObject("settings").put("ongoingNotification", JSONObject("""
+            {"layout":"TWO_ROWS","rows":[
+                [{"metric":"MEMORY","span":3},{"metric":"FUTURE","span":1},{"metric":"CLOCK","span":9},{"metric":"CPU","span":1}],
+                [{"metric":"BATTERY","span":0}]
+            ]}
+        """.trimIndent()))
+        val config = IslandRuleRepository.parseBackup(backup.toString()).settings.ongoingNotification
+
+        assertEquals(listOf(
+            listOf(StudioNotificationTile(StudioTileMetric.MEMORY, 3), StudioNotificationTile(StudioTileMetric.CLOCK)),
+            listOf(StudioNotificationTile(StudioTileMetric.BATTERY))
+        ), config.visibleRows)
+    }
+
+    @Test
     fun legacyRegexPatternParsesIntoLegacyFilter() {
         val rule = parsedRule(JSONObject()
             .put("sourceType", "NOTIFICATION")

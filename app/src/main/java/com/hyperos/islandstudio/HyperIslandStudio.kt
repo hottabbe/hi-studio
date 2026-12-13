@@ -198,6 +198,12 @@ enum class LiveUpdateMode(val label: String) {
     OFF("Focus-остров")
 }
 
+enum class IslandAodMode(val label: String) {
+    SOURCE_ICON("Со значком острова"),
+    APP_ICON("Со значком приложения"),
+    OFF("Не показывать текст")
+}
+
 /** Новое в плагине 18.3: свечение обычного острова (miui.island.glow.src). */
 enum class IslandGlowMode(val label: String, val value: String?) {
     OFF("Без свечения", null),
@@ -376,6 +382,7 @@ data class IslandVisualConfig(
     val hintBadgeTitleTemplate: String = "",
 
     // AOD (Always-On Display) и строка состояния (Ticker):
+    val aodMode: IslandAodMode = IslandAodMode.SOURCE_ICON,
     val aodTitleTemplate: String = "{title}: {text}",
     val tickerTextTemplate: String = "{title} — {text}",
 
@@ -1208,8 +1215,11 @@ object HyperIslandPayloadBuilder {
             put("ticker", if (compactValue.isNotBlank()) "${show.compactLabel}: $compactValue" else tickerText.ifEmpty { expandedTitle })
             put("tickerPic", KEY_PIC_TICKER)
             put("tickerPicDark", KEY_PIC_TICKER)
-            put("aodTitle", aodTitle.ifEmpty { expandedTitle })
-            put("aodPic", KEY_PIC_AOD)
+            if (visual.aodMode != IslandAodMode.OFF) {
+                put("aodTitle", aodTitle.ifBlank { expandedTitle })
+                // Без aodPic HyperOS подставляет значок приложения, как у Duolingo.
+                if (visual.aodMode == IslandAodMode.SOURCE_ICON) put("aodPic", KEY_PIC_AOD)
+            }
 
             // Встраиваем данные острова
             put("param_island", paramIsland)
@@ -1392,9 +1402,10 @@ object HyperIslandPayloadBuilder {
                 if (leftIcon == null) putParcelable(KEY_PIC_LEFT, fallbackIcon)
                 if (rightIcon == null) putParcelable(KEY_PIC_RIGHT, fallbackIcon)
             }
-            // Ticker и AOD не могут остаться без картинки — им нужен хоть какой-то значок.
             putParcelable(KEY_PIC_TICKER, smallIslandIcon ?: fallbackIcon)
-            putParcelable(KEY_PIC_AOD, smallIslandIcon ?: fallbackIcon)
+            if (visual.aodMode == IslandAodMode.SOURCE_ICON) {
+                putParcelable(KEY_PIC_AOD, smallIslandIcon ?: fallbackIcon)
+            }
         }
 
         // 2. Формируем кнопки действий для Bundle `miui.focus.actions`.
@@ -1910,7 +1921,8 @@ object IslandRuleRepository {
         JSONObject().put("format", "HyperIslandStudio").put("version", 1)
             .put("settings", JSONObject().put("enabled", backup.settings.enabled)
                 .put("fileLogging", backup.settings.fileLogging)
-                .put("language", backup.settings.language.persisted))
+                .put("language", backup.settings.language.persisted)
+                .put("ongoingNotification", backup.settings.ongoingNotification.toJson()))
             .put("rules", serializeRules(backup.rules)).toString(2)
 
     internal fun parseBackup(raw: String): Backup {
@@ -1922,7 +1934,10 @@ object IslandRuleRepository {
         val language = AppLanguage.entries.firstOrNull {
             it.persisted == settings.optString("language", AppLanguage.SYSTEM.persisted)
         } ?: AppLanguage.SYSTEM
-        return Backup(rules, IslandSettings(settings.getBoolean("enabled"), settings.getBoolean("fileLogging"), language))
+        return Backup(rules, IslandSettings(
+            settings.getBoolean("enabled"), settings.getBoolean("fileLogging"), language,
+            StudioNotificationConfig.fromJson(settings.optJSONObject("ongoingNotification"))
+        ))
     }
 
     internal fun restoreBackup(context: Context, backup: Backup) {
@@ -2040,6 +2055,7 @@ object IslandRuleRepository {
                     put("expandedContentTemplate", rule.visual.expandedContentTemplate)
                     put("hintBadgeTitleTemplate", rule.visual.hintBadgeTitleTemplate)
                     put("aodTitleTemplate", rule.visual.aodTitleTemplate)
+                    put("aodMode", rule.visual.aodMode.name)
                     put("tickerTextTemplate", rule.visual.tickerTextTemplate)
                     put("actionMode", rule.visual.actionMode.name)
                     put("customActionButtonLabel", rule.visual.customActionButtonLabel)
@@ -2180,6 +2196,8 @@ object IslandRuleRepository {
                             expandedContentTemplate = v.optString("expandedContentTemplate", "{text}"),
                             hintBadgeTitleTemplate = v.optString("hintBadgeTitleTemplate", ""),
                             aodTitleTemplate = v.optString("aodTitleTemplate", "{title}: {text}"),
+                            aodMode = IslandAodMode.entries.firstOrNull { it.name == v.optString("aodMode") }
+                                ?: IslandAodMode.SOURCE_ICON,
                             tickerTextTemplate = v.optString("tickerTextTemplate", "{title} — {text}"),
                             actionMode = runCatching { CustomActionType.valueOf(v.optString("actionMode")) }
                                 .getOrDefault(CustomActionType.FORWARD_ORIGINAL),
@@ -2947,6 +2965,7 @@ fun HyperIslandStudioScreen() {
                         1 -> editingRule?.name?.ifBlank { "Настройка правила" } ?: "Настройка правила"
                         2 -> "Логи"
                         3 -> "Система"
+                        4 -> tr("Плитки")
                         else -> "Правила"
                     },
                         modifier = if (currentTab == 1) Modifier.ruleTextMarquee() else Modifier,
@@ -2954,7 +2973,7 @@ fun HyperIslandStudioScreen() {
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 actions = {
-                    IconButton(
+                    if (currentTab != 4) IconButton(
                         enabled = settings.enabled,
                         onClick = { testIsland(context, editingRule ?: rules.firstOrNull() ?: IslandAutomationRule()) },
                         modifier = Modifier.padding(end = 8.dp)
@@ -2967,6 +2986,7 @@ fun HyperIslandStudioScreen() {
         bottomBar = {
             if (currentTab != 1) HyperOsBottomBar {
                 HyperOsDestination("Правила", Icons.Default.Tune, currentTab == 0) { selectedTab = 0 }
+                HyperOsDestination(tr("Плитки"), Icons.Default.Dashboard, currentTab == 4) { selectedTab = 4 }
                 HyperOsDestination("Логи", Icons.Default.Article, currentTab == 2) { selectedTab = 2 }
                 HyperOsDestination("Система", Icons.Default.Settings, currentTab == 3) { selectedTab = 3 }
             }
@@ -3003,6 +3023,10 @@ fun HyperIslandStudioScreen() {
                 }
 
                 2 -> IslandLogsScreen(logs, ::openRule)
+
+                4 -> StudioNotificationScreen(settings.ongoingNotification, settings.enabled) { updated ->
+                    IslandPreferences.change(context, IslandPreferences.settings.value.copy(ongoingNotification = updated))
+                }
 
                 3 -> {
                     val report = diagReport
@@ -4792,8 +4816,24 @@ private fun FocusBehaviorEditor(
                     visual.nativeOptions.quietWhileExpanded) {
                     onChange(visual.copy(nativeOptions = visual.nativeOptions.copy(quietWhileExpanded = it)))
                 }
-                TemplateBuilderField("Текст Always-On Display", visual.aodTitleTemplate,
-                    { onChange(visual.copy(aodTitleTemplate = it)) }, trigger = trigger)
+                Text("Текст на AOD", style = MaterialTheme.typography.titleSmall)
+                ChoiceChips(IslandAodMode.entries, visual.aodMode, IslandAodMode::label) {
+                    onChange(visual.copy(aodMode = it))
+                }
+                if (visual.aodMode != IslandAodMode.OFF) {
+                    TemplateBuilderField("Текст Always-On Display", visual.aodTitleTemplate,
+                        { onChange(visual.copy(aodTitleTemplate = it)) }, trigger = trigger)
+                    Text("На AOD помещается короткая фраза. Показ зависит от настроек HyperOS.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!visual.showInNotificationShade) {
+                        Text("Если текст не появляется, включите «Карточка в шторке».",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (visual.liveUpdateMode == LiveUpdateMode.ALWAYS) {
+                    Text("Для Live Updates текст на AOD выбирает система. Этот параметр действует в режиме Focus.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             } else {
                 if (glowSupported) {
                     Text("Свечение острова", style = MaterialTheme.typography.titleSmall)

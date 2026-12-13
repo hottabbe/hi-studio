@@ -437,6 +437,17 @@ internal val islandEnglishUi: Map<String, String> = mapOf(
     "Такси / Поездка" to "Taxi / Ride",
     "Текст" to "Text",
     "Текст Always-On Display" to "Always-On Display text",
+    "Текст на AOD" to "AOD text",
+    "Со значком острова" to "With island icon",
+    "Со значком приложения" to "With app icon",
+    "Не показывать текст" to "Hide text",
+    "На AOD помещается короткая фраза. Показ зависит от настроек HyperOS." to
+        "Keep AOD text short. Display depends on your HyperOS settings.",
+    "Если текст не появляется, включите «Карточка в шторке»." to
+        "If the text does not appear, turn on “Card in notification shade”.",
+    "Для Live Updates текст на AOD выбирает система. Этот параметр действует в режиме Focus." to
+        "For Live Updates, the system chooses the AOD text. This setting applies in Focus mode.",
+    "Плитки" to "Tiles",
     "Текст · светлая тема" to "Text · light theme",
     "Текст · тёмная тема" to "Text · dark theme",
     "Текст в карточке" to "Text in the card",
